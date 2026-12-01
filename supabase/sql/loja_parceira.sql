@@ -1,0 +1,3 @@
+-- Pesquisa em loja parceira / parceiro em teste (aplicado via migration loja_parceira_pesquisa e parceiro_painel_loja)
+-- config.loja_bonus (null = a definir); parceiros.em_teste; entrevistas.loja_parceiro_id; crm.loja_parceiro_id/loja_bonus_valor/loja_bonus_pago_em
+-- RPC lojas_parceiras() para entrevistadores; triggers entrevista_before_insert/after_insert, crm_mensalidade; recalcular_bonificacoes; parceiro_painel (em_teste, loja)
