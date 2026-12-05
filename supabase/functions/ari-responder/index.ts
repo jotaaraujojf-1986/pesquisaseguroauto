@@ -1,6 +1,7 @@
 // Ari: gera a próxima resposta do assistente com o Claude (API da Anthropic).
 // Modos (só administrador com código de verificação):
 //  - teste: conversa que vive só na tela de teste (nada é gravado além do custo);
+//  - modelo "auto": Haiku primeiro; casos difíceis vão para o Sonnet.
 //  - conversa: conversa gravada em ari_contatos/ari_mensagens. Por enquanto só para
 //    clientes SIMULADOS; a conversa real chega pelo WhatsApp na etapa 3.
 // Nada é enviado ao WhatsApp nesta versão.
@@ -28,7 +29,12 @@ const FERRAMENTAS = [
   { name: "apagar_dados", description: "Apaga os dados do cliente após ele confirmar com APAGAR.", input_schema: { type: "object", properties: {} } },
 ];
 
-const norm = (s: string) => (s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9.]+/g, " ").trim();
+// Modo automático: o Haiku responde primeiro e chama esta ferramenta quando o caso é difícil;
+// aí a mesma vez é refeita pelo Sonnet. A mensagem seguinte começa de novo pelo Haiku.
+const HAIKU = "claude-haiku-5-5", SONNET = "claude-sonnet-5-5";
+const ESCALAR = { name: "pedir_ajuda_sonnet", description: "Use ANTES de responder quando o caso for difícil e você não tiver certeza de que consegue responder bem: dúvida de cobertura que exige combinar regras ou exceções dos documentos (ex.: sinistro específico, terceiros, franquia em situação concreta, uso por aplicativo com detalhes); várias perguntas complexas na mesma mensagem; objeção forte ou cliente desconfiado (golpe, SUSEP, \"seguro não paga\"), irritado ou reclamando; comparação detalhada com o seguro atual dele. NÃO use para cumprimentos, perguntas de descoberta (nome, carro, cidade, uso, seguro atual), envio do link, coleta de dados ou dúvidas simples. Ao chamar, não escreva nada para o cliente.", input_schema: { type: "object", properties: { motivo: { type: "string", description: "em poucas palavras, por que o caso é difícil" } }, required: ["motivo"] } };
+
+const norm = (s: string) => (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9.]+/g, " ").trim();
 const toks = (s: string) => norm(s).split(" ").filter((w) => w.length > 1);
 
 let veiculosCache: { quando: number; r: string[]; f: string[] } | null = null;
@@ -60,7 +66,19 @@ function alternar(lista: { role: string; content: string }[]) {
   return out;
 }
 
-async function gerar(chave: string, conversa: { role: string; content: string }[], modelo: string, cfg: any, extraSistema = "") {
+async function gerarAuto(chave: string, conversa: { role: string; content: string }[], modelo: string, cfg: any, extraSistema = "") {
+  if (modelo !== "auto") return await gerar(chave, conversa, modelo, cfg, extraSistema);
+  const h: any = await gerar(chave, conversa, HAIKU, cfg, extraSistema, true);
+  if (h.erro || !h.escalar) return h;
+  const s: any = await gerar(chave, conversa, SONNET, cfg, extraSistema);
+  if (s.erro) return s;
+  s.eventos.unshift({ tipo: "escalou", texto: "Haiku passou para o Sonnet: " + (h.motivo || "caso difícil") });
+  s.uso.custo_usd += h.uso.custo_usd;
+  s.usoHaiku = h.uso;
+  return s;
+}
+
+async function gerar(chave: string, conversa: { role: string; content: string }[], modelo: string, cfg: any, extraSistema = "", podeEscalar = false) {
   const preco = MODELOS[modelo];
   const { data: resp } = await srv.from("ari_respostas").select("pergunta, resposta").eq("ativo", true).order("criado_em", { ascending: false }).limit(80);
   const aprovadas = (resp || []).length
@@ -82,7 +100,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
       r = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "x-api-key": chave, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-        body: JSON.stringify({ model: modelo, max_tokens: 1024, system, tools: FERRAMENTAS, messages: msgs }),
+        body: JSON.stringify({ model: modelo, max_tokens: 1024, system, tools: podeEscalar ? [...FERRAMENTAS, ESCALAR] : FERRAMENTAS, messages: msgs }),
       });
     } catch (_) { return { erro: "Não foi possível falar com a IA agora." }; }
     const d = await r.json().catch(() => ({}));
@@ -93,6 +111,11 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
     const texto = (d.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n").trim();
     if (texto) final = texto;
     const usos = (d.content || []).filter((b: any) => b.type === "tool_use");
+    const esc = usos.find((u: any) => u.name === "pedir_ajuda_sonnet");
+    if (esc) {
+      const custo = (uso.entrada * preco.entrada + uso.cache * preco.cacheLe + uso.cacheGrava * preco.cacheGrava + uso.saida * preco.saida) / 1e6;
+      return { escalar: true, motivo: String(esc.input?.motivo || "").slice(0, 200), uso: { ...uso, custo_usd: custo } };
+    }
     if (d.stop_reason !== "tool_use" || !usos.length) break;
 
     msgs.push({ role: "assistant", content: d.content });
@@ -164,16 +187,17 @@ Deno.serve(async (req) => {
   ]);
   const cfg = { instrucoes: aj?.instrucoes, hora_ini: aj?.hora_ini, hora_fim: aj?.hora_fim, msg_fora: aj?.msg_fora, loovi_link: cf?.loovi_link };
   if (!cfg.instrucoes) return json({ erro: "As instruções do Ari estão vazias. Preencha em Ajustes." }, 400);
-  const modelo = MODELOS[corpo.modelo] ? corpo.modelo : (aj?.modelo || "claude-sonnet-5-5");
+  const valido = (m: string) => m === "auto" || !!MODELOS[m];
+  const modelo = valido(corpo.modelo) ? corpo.modelo : (valido(aj?.modelo) ? aj!.modelo : "auto");
 
   /* ---------- conversa de teste (só na tela) ---------- */
   if (!corpo.contato_id) {
     const conversa = Array.isArray(corpo.mensagens) ? corpo.mensagens.slice(-40) : [];
     if (!conversa.length || conversa.some((m: any) => !["user", "assistant"].includes(m?.role) || typeof m?.content !== "string" || m.content.length > 4000) || conversa[conversa.length - 1].role !== "user")
       return json({ erro: "Conversa inválida." }, 400);
-    const r: any = await gerar(chave, conversa, modelo, cfg);
+    const r: any = await gerarAuto(chave, conversa, modelo, cfg);
     if (r.erro) return json(r, 502);
-    await srv.from("ari_uso").insert({ origem: "teste", modelo, tokens_entrada: r.uso.entrada + r.uso.cacheGrava, tokens_cache: r.uso.cache, tokens_saida: r.uso.saida, custo_usd: r.uso.custo_usd.toFixed(5) });
+    await srv.from("ari_uso").insert({ origem: "teste", modelo: r.modelo, tokens_entrada: r.uso.entrada + r.uso.cacheGrava, tokens_cache: r.uso.cache, tokens_saida: r.uso.saida, custo_usd: r.uso.custo_usd.toFixed(5) });
     for (const ef of r.efeitos) if (ef.tipo === "pergunta" && ef.pergunta) await srv.from("ari_perguntas").insert({ pergunta: ef.pergunta, quem: "Teste no painel", origem: "teste" });
     delete r.efeitos;
     return json(r);
@@ -195,7 +219,7 @@ Deno.serve(async (req) => {
   const conversa = alternar(lista);
   if (!conversa.length || conversa[conversa.length - 1].role !== "user") return json({ ok: true, nada: true });
 
-  const r: any = await gerar(chave, conversa, modelo, cfg, ct.nome ? `\nNome do contato no WhatsApp: ${ct.nome}.` : "");
+  const r: any = await gerarAuto(chave, conversa, modelo, cfg, ct.nome ? `\nNome do contato no WhatsApp: ${ct.nome}.` : "");
   if (r.erro) return json(r, 502);
 
   // grava as respostas na ordem em que o cliente veria
@@ -233,6 +257,6 @@ Deno.serve(async (req) => {
   }
   if (linhas.length) await srv.from("ari_mensagens").insert(linhas);
   await srv.from("ari_contatos").update(muda).eq("id", ct.id);
-  await srv.from("ari_uso").insert({ origem: "teste", contato_id: ct.id, modelo, tokens_entrada: r.uso.entrada + r.uso.cacheGrava, tokens_cache: r.uso.cache, tokens_saida: r.uso.saida, custo_usd: r.uso.custo_usd.toFixed(5) });
+  await srv.from("ari_uso").insert({ origem: "teste", contato_id: ct.id, modelo: r.modelo, tokens_entrada: r.uso.entrada + r.uso.cacheGrava, tokens_cache: r.uso.cache, tokens_saida: r.uso.saida, custo_usd: r.uso.custo_usd.toFixed(5) });
   return json({ ok: true, estado: muda.estado || ct.estado, uso: r.uso });
 });
