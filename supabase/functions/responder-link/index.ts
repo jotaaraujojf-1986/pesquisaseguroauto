@@ -15,8 +15,8 @@ Deno.serve(async (req) => {
   const ip = req.headers.get("cf-connecting-ip") || (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || req.headers.get("x-real-ip") || "";
 
   const segredo = Deno.env.get("TURNSTILE_SECRET");
-  // a pesquisa complementar do anúncio usa o id do lead recém-criado (não tem novo desafio anti-robô)
-  if (segredo && !corpo.completar) {
+  // a pesquisa complementar e a página de anúncio não usam o desafio visível (limites por conexão no banco continuam)
+  if (segredo && !corpo.completar && !corpo.anuncio) {
     const token = String(corpo.token || "");
     if (!token) return json({ ok: false, robo: true, erro: "Confirme que você não é um robô e tente de novo." });
     const f = new FormData();
