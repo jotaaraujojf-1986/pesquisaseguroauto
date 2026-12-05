@@ -57,6 +57,10 @@ async function crmNovo(id: string) {
   } else if (c.origem === "parceiro") {
     const { data: pa } = await sb.from("parceiros").select("nome").eq("id", c.parceiro_id).maybeSingle();
     via = `indicado por ${pa?.nome || "parceiro"}`;
+  } else if (c.origem === "anuncio_meta") {
+    quem = c.entrevistador_id ? await perfil(c.entrevistador_id) : null;
+    carro = c.placa || "";
+    via = quem?.papel === "admin" ? "pelo anúncio (Meta)" : `pelo anúncio de ${primeiro(quem?.nome)}`;
   } else return 0;
   const quente = classe === "quente";
   let n = 0;

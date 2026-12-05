@@ -1,15 +1,17 @@
 /** @type {import('next').NextConfig} */
 const SUPABASE = "https://aseiiogpqmnfewlbbmun.supabase.co";
 const CLOUDFLARE = "https://challenges.cloudflare.com";
+const META = "https://connect.facebook.net";
+const META_PX = "https://www.facebook.com";
 
 // Regras do navegador: de onde a página pode carregar coisas e para onde pode mandar dados.
 const csp = [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline' ${CLOUDFLARE}`,
+  `script-src 'self' 'unsafe-inline' ${CLOUDFLARE} ${META}`,
   "style-src 'self' 'unsafe-inline'",
-  `img-src 'self' data: blob: ${SUPABASE}`,
+  `img-src 'self' data: blob: ${SUPABASE} ${META_PX}`,
   "font-src 'self' data:",
-  `connect-src 'self' ${SUPABASE} wss://aseiiogpqmnfewlbbmun.supabase.co ${CLOUDFLARE} https://viacep.com.br`,
+  `connect-src 'self' ${SUPABASE} wss://aseiiogpqmnfewlbbmun.supabase.co ${CLOUDFLARE} https://viacep.com.br ${META} ${META_PX}`,
   `frame-src ${CLOUDFLARE}`,
   "worker-src 'self'",
   "manifest-src 'self'",
