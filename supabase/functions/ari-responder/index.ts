@@ -75,6 +75,14 @@ function semApresentacao(t: string) {
   return p.length > 1 && /assistente virtual/i.test(p[0]) ? p.slice(1).join("\n\n").trim() : t.trim();
 }
 
+// na primeira resposta da conversa, a apresentação com o aviso de dados (LGPD) é obrigatória
+const APRESENTACAO = "Oi! Aqui é Ari, assistente virtual do Jota Araújo, Executivo Loovi. Eu adianto seu atendimento e o Jota continua pessoalmente. Seus dados são usados só para a cotação e, se quiser que eu apague, é só escrever APAGAR.";
+function garantirApresentacao(r: any, conversa: { role: string }[]) {
+  if (!r?.texto || conversa.some((m) => m.role === "assistant") || /APAGAR/.test(r.texto)) return;
+  const p = r.texto.split(/\n\s*\n/);
+  r.texto = (p.length > 1 && /assistente virtual/i.test(p[0]) ? [APRESENTACAO, ...p.slice(1)] : [APRESENTACAO, r.texto]).join("\n\n");
+}
+
 // resposta do Sonnet vira sugestão para o Jota aprovar (não vale até ele aprovar)
 async function sugerir(r: any, pergunta: string, contato: string | null, origem: string, quem: string) {
   if (!r?.sonnetAuto || !r.texto || (r.efeitos || []).some((e: any) => e.tipo === "pergunta")) return;
@@ -226,6 +234,7 @@ Deno.serve(async (req) => {
       return json({ erro: "Conversa inválida." }, 400);
     const r: any = await gerarAuto(chave, conversa, modelo, cfg);
     if (r.erro) return json(r, 502);
+    garantirApresentacao(r, conversa);
     await sugerir(r, conversa[conversa.length - 1].content, null, "teste", "Teste no painel");
     await srv.from("ari_uso").insert({ origem: "teste", modelo: r.modelo, tokens_entrada: r.uso.entrada + r.uso.cacheGrava, tokens_cache: r.uso.cache, tokens_saida: r.uso.saida, custo_usd: r.uso.custo_usd.toFixed(5) });
     for (const ef of r.efeitos) if (ef.tipo === "pergunta" && ef.pergunta) await srv.from("ari_perguntas").insert({ pergunta: ef.pergunta, quem: "Teste no painel", origem: "teste" });
@@ -251,6 +260,7 @@ Deno.serve(async (req) => {
 
   const r: any = await gerarAuto(chave, conversa, modelo, cfg, ct.nome ? `\nNome do contato no WhatsApp: ${ct.nome}.` : "");
   if (r.erro) return json(r, 502);
+  garantirApresentacao(r, conversa);
   await sugerir(r, conversa[conversa.length - 1].content, ct.id, ct.simulado ? "teste" : "conversa", ct.nome || "Cliente");
 
   // grava as respostas na ordem em que o cliente veria
