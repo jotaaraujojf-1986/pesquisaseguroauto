@@ -849,3 +849,4 @@ body.ar-fit .ar-vazia{min-height:0;overflow:hidden}
 .cq-foot{margin-top:18px;padding:0 4px}
 .cq-foot p{font-size:11.5px;line-height:1.5;color:#515151;opacity:.85;margin:0}
 .tag-canal.anuncio{background:#E9EBFF;color:#3d57d6}
+.cq .cq-chk input[type=checkbox]{appearance:auto;-webkit-appearance:checkbox;width:22px;height:22px;padding:0;border:0;background:transparent;box-shadow:none;accent-color:#5A78FF}
