@@ -66,15 +66,27 @@ function alternar(lista: { role: string; content: string }[]) {
   return out;
 }
 
+// assuntos que vão direto para o Sonnet, sem passar pelo Haiku
+const DIFICIL = /\b(golpe|susep|confi[aá]vel|n[aã]o paga|processo|procon|reclama|bati|batida|acidente|colis[aã]o|terceir|sinistro|roubad|furtad|perda total|franquia|participa[cç][aã]o obrigat|indeniza|cancel)/i;
+
 async function gerarAuto(chave: string, conversa: { role: string; content: string }[], modelo: string, cfg: any, extraSistema = "") {
   if (modelo !== "auto") return await gerar(chave, conversa, modelo, cfg, extraSistema);
-  const h: any = await gerar(chave, conversa, HAIKU, cfg, extraSistema, true);
-  if (h.erro || !h.escalar) return h;
+  const ultima = conversa[conversa.length - 1]?.content || "";
+  let motivo = "", custoHaiku = 0;
+  if (DIFICIL.test(ultima)) motivo = "assunto delicado (cobertura, sinistro ou confiança)";
+  else {
+    const h: any = await gerar(chave, conversa, HAIKU, cfg, extraSistema, true);
+    if (h.erro) return h;
+    if (h.escalar) motivo = h.motivo || "caso difícil";
+    else if (h.cortada) motivo = "resposta do Haiku ficou incompleta";
+    else if (h.buscas >= 2) motivo = "dúvida que exigiu várias consultas aos documentos";
+    else return h;
+    custoHaiku = h.uso.custo_usd;
+  }
   const s: any = await gerar(chave, conversa, SONNET, cfg, extraSistema);
   if (s.erro) return s;
-  s.eventos.unshift({ tipo: "escalou", texto: "Haiku passou para o Sonnet: " + (h.motivo || "caso difícil") });
-  s.uso.custo_usd += h.uso.custo_usd;
-  s.usoHaiku = h.uso;
+  s.eventos.unshift({ tipo: "escalou", texto: "Respondido pelo Sonnet: " + motivo });
+  s.uso.custo_usd += custoHaiku;
   return s;
 }
 
@@ -92,7 +104,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
   const msgs: any[] = conversa.map((m) => ({ role: m.role, content: m.content }));
   const eventos: any[] = [], efeitos: any[] = [];
   const uso = { entrada: 0, cache: 0, cacheGrava: 0, saida: 0 };
-  let linkEnviado = false, final = "";
+  let linkEnviado = false, final = "", buscas = 0, cortada = true;
 
   for (let rodada = 0; rodada < 6; rodada++) {
     let r: Response;
@@ -100,7 +112,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
       r = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "x-api-key": chave, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-        body: JSON.stringify({ model: modelo, max_tokens: 1024, system, tools: podeEscalar ? [...FERRAMENTAS, ESCALAR] : FERRAMENTAS, messages: msgs }),
+        body: JSON.stringify({ model: modelo, max_tokens: 2048, system, tools: podeEscalar ? [...FERRAMENTAS, ESCALAR] : FERRAMENTAS, messages: msgs }),
       });
     } catch (_) { return { erro: "Não foi possível falar com a IA agora." }; }
     const d = await r.json().catch(() => ({}));
@@ -116,7 +128,8 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
       const custo = (uso.entrada * preco.entrada + uso.cache * preco.cacheLe + uso.cacheGrava * preco.cacheGrava + uso.saida * preco.saida) / 1e6;
       return { escalar: true, motivo: String(esc.input?.motivo || "").slice(0, 200), uso: { ...uso, custo_usd: custo } };
     }
-    if (d.stop_reason !== "tool_use" || !usos.length) break;
+    // texto vindo só de uma rodada anterior (antes de uma ferramenta) pode ter ficado pela metade
+    if (d.stop_reason !== "tool_use" || !usos.length) { cortada = d.stop_reason === "max_tokens" || !final || (!texto && !/([.!?…)"”:]|BOT(?:Õ|O)ES:.*|https?:\/\/\S+)\s*$/i.test(final)); break; }
 
     msgs.push({ role: "assistant", content: d.content });
     const resultados: any[] = [];
@@ -124,6 +137,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
       let saida: unknown = "ok";
       const e = u.input || {};
       if (u.name === "buscar_documentos") {
+        buscas++;
         const { data: t } = await srv.rpc("ari_buscar", { q: String(e.consulta || ""), n: 5 });
         saida = (t || []).length ? t!.map((x: any) => ({ documento: x.documento, secao: x.secao || "", trecho: x.trecho })) : "Nenhum trecho encontrado nos documentos em uso.";
         eventos.push({ tipo: "busca", texto: `“${e.consulta}” · ${(t || []).length} trechos`, detalhe: (t || []).map((x: any) => `[${x.documento}${x.secao ? " · " + x.secao : ""}]\n${String(x.trecho).slice(0, 400)}…`).join("\n\n") });
@@ -163,7 +177,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
   if (cfg.loovi_link) corpoTxt = corpoTxt.split(cfg.loovi_link).join("");
   corpoTxt = corpoTxt.trim();
   const custo = (uso.entrada * preco.entrada + uso.cache * preco.cacheLe + uso.cacheGrava * preco.cacheGrava + uso.saida * preco.saida) / 1e6;
-  return { texto: corpoTxt, bruto: final, botoes, link: linkEnviado ? cfg.loovi_link : null, eventos, efeitos, modelo, uso: { ...uso, custo_usd: custo } };
+  return { texto: corpoTxt, bruto: final, botoes, link: linkEnviado ? cfg.loovi_link : null, eventos, efeitos, modelo, buscas, cortada, uso: { ...uso, custo_usd: custo } };
 }
 
 Deno.serve(async (req) => {
