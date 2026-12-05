@@ -933,3 +933,5 @@ body.ar-fit .ar-vazia{min-height:0;overflow:hidden}
 .cq-op:active{border-color:#5A78FF;background:#EEF1FF}
 .cq-voltar{background:none;border:0;font:inherit;font-size:14px;color:#515151;text-decoration:underline;padding:8px 0 0;cursor:pointer}
 .cq-btn3{background:none;color:#515151;box-shadow:none;font-size:15px;font-weight:400;text-decoration:underline;padding:10px}
+
+.cq-ts{min-height:0;margin-top:6px}
