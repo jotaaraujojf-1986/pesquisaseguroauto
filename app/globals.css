@@ -898,3 +898,15 @@ body.ar-fit .ar-vazia{min-height:0;overflow:hidden}
 .cq-passos li{flex:1;display:flex;align-items:center;gap:10px;background:#fff;border-radius:14px;padding:10px 12px;font-size:13px;line-height:1.3;color:#515151}
 .cq-passos b{flex:none;width:26px;height:26px;border-radius:50%;background:#54DEF8;color:#2f3a63;display:inline-flex;align-items:center;justify-content:center;font-size:14px}
 .cq-foot{margin-top:20px}
+
+/* cotação v3: foto redonda em destaque na faixa azul (opção A) */
+.cq-hero{text-align:center;padding:22px 20px 70px}
+.cq-logo{margin:0 auto 20px}
+.cq-quem{margin-bottom:4px}
+.cq-quem .cq-av{width:128px;height:128px;border:5px solid #fff;box-shadow:0 8px 22px rgba(30,40,110,.35);display:block;margin:0 auto 12px}
+.cq-quem .cq-ini{font-size:40px}
+.cq-nome{font-size:21px;font-weight:700}
+.cq-reg{font-size:14.5px;opacity:.92;margin-top:2px}
+.cq-hero h1{font-size:28px;margin:22px 0 10px}
+.cq-pull{margin-top:-44px}
+.cq-aviso{margin:12px 6px 0}
