@@ -69,11 +69,25 @@ function alternar(lista: { role: string; content: string }[]) {
 // assuntos que vão direto para o Sonnet, sem passar pelo Haiku
 const DIFICIL = /\b(golpe|susep|confi[aá]vel|n[aã]o paga|processo|procon|reclama|bati|batida|acidente|colis[aã]o|terceir|sinistro|roubad|furtad|perda total|franquia|participa[cç][aã]o obrigat|indeniza|cancel)/i;
 
+// tira a apresentação do Ari do começo da resposta (ela não faz parte da resposta aprovada)
+function semApresentacao(t: string) {
+  const p = t.split(/\n\s*\n/);
+  return p.length > 1 && /assistente virtual/i.test(p[0]) ? p.slice(1).join("\n\n").trim() : t.trim();
+}
+
+// resposta do Sonnet vira sugestão para o Jota aprovar (não vale até ele aprovar)
+async function sugerir(r: any, pergunta: string, contato: string | null, origem: string, quem: string) {
+  if (!r?.sonnetAuto || !r.texto || (r.efeitos || []).some((e: any) => e.tipo === "pergunta")) return;
+  await srv.rpc("ari_sugerir", { p_pergunta: pergunta, p_resposta: semApresentacao(r.texto), p_contato: contato, p_origem: origem, p_quem: quem });
+}
+
 async function gerarAuto(chave: string, conversa: { role: string; content: string }[], modelo: string, cfg: any, extraSistema = "") {
   if (modelo !== "auto") return await gerar(chave, conversa, modelo, cfg, extraSistema);
   const ultima = conversa[conversa.length - 1]?.content || "";
   let motivo = "", custoHaiku = 0;
-  if (DIFICIL.test(ultima)) motivo = "assunto delicado (cobertura, sinistro ou confiança)";
+  // assunto delicado vai direto ao Sonnet, a não ser que você já tenha aprovado resposta parecida
+  const { data: temAprovada } = DIFICIL.test(ultima) ? await srv.rpc("ari_tem_aprovada", { q: ultima }) : { data: false };
+  if (DIFICIL.test(ultima) && !temAprovada) motivo = "assunto delicado (cobertura, sinistro ou confiança)";
   else {
     const h: any = await gerar(chave, conversa, HAIKU, cfg, extraSistema, true);
     if (h.erro) return h;
@@ -87,6 +101,7 @@ async function gerarAuto(chave: string, conversa: { role: string; content: strin
   if (s.erro) return s;
   s.eventos.unshift({ tipo: "escalou", texto: "Respondido pelo Sonnet: " + motivo });
   s.uso.custo_usd += custoHaiku;
+  s.sonnetAuto = true;
   return s;
 }
 
@@ -211,9 +226,10 @@ Deno.serve(async (req) => {
       return json({ erro: "Conversa inválida." }, 400);
     const r: any = await gerarAuto(chave, conversa, modelo, cfg);
     if (r.erro) return json(r, 502);
+    await sugerir(r, conversa[conversa.length - 1].content, null, "teste", "Teste no painel");
     await srv.from("ari_uso").insert({ origem: "teste", modelo: r.modelo, tokens_entrada: r.uso.entrada + r.uso.cacheGrava, tokens_cache: r.uso.cache, tokens_saida: r.uso.saida, custo_usd: r.uso.custo_usd.toFixed(5) });
     for (const ef of r.efeitos) if (ef.tipo === "pergunta" && ef.pergunta) await srv.from("ari_perguntas").insert({ pergunta: ef.pergunta, quem: "Teste no painel", origem: "teste" });
-    delete r.efeitos;
+    delete r.efeitos; delete r.sonnetAuto;
     return json(r);
   }
 
@@ -235,6 +251,7 @@ Deno.serve(async (req) => {
 
   const r: any = await gerarAuto(chave, conversa, modelo, cfg, ct.nome ? `\nNome do contato no WhatsApp: ${ct.nome}.` : "");
   if (r.erro) return json(r, 502);
+  await sugerir(r, conversa[conversa.length - 1].content, ct.id, ct.simulado ? "teste" : "conversa", ct.nome || "Cliente");
 
   // grava as respostas na ordem em que o cliente veria
   const base = Date.now();
