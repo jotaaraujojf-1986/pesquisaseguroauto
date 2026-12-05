@@ -850,3 +850,12 @@ body.ar-fit .ar-vazia{min-height:0;overflow:hidden}
 .cq-foot p{font-size:11.5px;line-height:1.5;color:#515151;opacity:.85;margin:0}
 .tag-canal.anuncio{background:#E9EBFF;color:#3d57d6}
 .cq .cq-chk input[type=checkbox]{appearance:auto;-webkit-appearance:checkbox;width:22px;height:22px;padding:0;border:0;background:transparent;box-shadow:none;accent-color:#5A78FF}
+
+/* TT Commons (fonte da Loovi) na página de cotação */
+@font-face{font-family:"TT Commons";src:url("/fonts/tt-commons-regular.woff2") format("woff2");font-weight:400;font-style:normal;font-display:swap}
+@font-face{font-family:"TT Commons";src:url("/fonts/tt-commons-medium.woff2") format("woff2");font-weight:500;font-style:normal;font-display:swap}
+@font-face{font-family:"TT Commons";src:url("/fonts/tt-commons-demibold.woff2") format("woff2");font-weight:600;font-style:normal;font-display:swap}
+@font-face{font-family:"TT Commons";src:url("/fonts/tt-commons-bold.woff2") format("woff2");font-weight:700;font-style:normal;font-display:swap}
+.cq{font-family:"TT Commons",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+.cq input,.cq button{font-family:inherit}
+.cq-card h1{font-weight:700}
