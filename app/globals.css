@@ -910,3 +910,26 @@ body.ar-fit .ar-vazia{min-height:0;overflow:hidden}
 .cq-hero h1{font-size:28px;margin:22px 0 10px}
 .cq-pull{margin-top:-44px}
 .cq-aviso{margin:12px 6px 0}
+
+/* cotação v4: presente, convite e perguntas */
+.cq-hero.mini{padding:16px 20px 58px}
+.cq-hero.mini .cq-logo{height:24px;margin-bottom:12px}
+.cq-hero.mini .cq-quem .cq-av{width:72px;height:72px;border-width:4px;margin-bottom:8px}
+.cq-hero.mini .cq-nome{font-size:17px}
+.cq-hero.mini .cq-reg{font-size:13px}
+.cq-presente,.cq-conv{display:flex;gap:12px;align-items:center;background:#EAFBFE;border:1.5px solid #54DEF8;border-radius:16px;padding:12px 14px;margin-bottom:6px;text-align:left}
+.cq-presente{margin-bottom:12px}
+.cq-conv{border-style:dashed;margin:4px 0 8px}
+.cq-pi{flex:none;width:42px;height:42px;border-radius:12px;background:#54DEF8;color:#2f3a63;display:flex;align-items:center;justify-content:center}
+.cq-presente b,.cq-conv b{display:block;font-size:16px;color:#2f3a63;line-height:1.2;margin-bottom:2px}
+.cq-presente span:not(.cq-pi),.cq-conv span:not(.cq-pi){font-size:13.5px;line-height:1.35;color:#515151}
+.cq-desc{background:#EAFBFE;border-radius:14px;padding:12px 14px;margin:6px 0 12px;text-align:left;font-size:14px;line-height:1.45}
+.cq-desc>b:first-child{display:block;font-size:17px;color:#1a7f93;margin-bottom:2px}
+.cq-prog{display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px}
+.cq-bar{height:8px;border-radius:99px;background:#D5DAF7;overflow:hidden;margin-bottom:14px}
+.cq-bar i{display:block;height:100%;background:#5A78FF;border-radius:99px}
+.cq-q{font-size:21px;line-height:1.2;color:#3b3b3b;margin:0 0 14px;font-weight:700}
+.cq-op{display:block;width:100%;text-align:left;font:inherit;font-size:16.5px;color:#515151;border:1.5px solid #D5DAF7;background:#F7F8FF;border-radius:14px;padding:14px;margin-bottom:9px;cursor:pointer}
+.cq-op:active{border-color:#5A78FF;background:#EEF1FF}
+.cq-voltar{background:none;border:0;font:inherit;font-size:14px;color:#515151;text-decoration:underline;padding:8px 0 0;cursor:pointer}
+.cq-btn3{background:none;color:#515151;box-shadow:none;font-size:15px;font-weight:400;text-decoration:underline;padding:10px}

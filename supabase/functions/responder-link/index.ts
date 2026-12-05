@@ -5,7 +5,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
 const json = (o: unknown) => new Response(JSON.stringify(o), { headers: { ...CORS, "Content-Type": "application/json" } });
-const MSG_USUARIO = /ativo|autorizar|Informe|Muitas|grande|placa/;
+const MSG_USUARIO = /ativo|autorizar|Informe|Muitas|grande|placa|respostas/;
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
@@ -15,7 +15,8 @@ Deno.serve(async (req) => {
   const ip = req.headers.get("cf-connecting-ip") || (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || req.headers.get("x-real-ip") || "";
 
   const segredo = Deno.env.get("TURNSTILE_SECRET");
-  if (segredo) {
+  // a pesquisa complementar do anúncio usa o id do lead recém-criado (não tem novo desafio anti-robô)
+  if (segredo && !corpo.completar) {
     const token = String(corpo.token || "");
     if (!token) return json({ ok: false, robo: true, erro: "Confirme que você não é um robô e tente de novo." });
     const f = new FormData();
@@ -29,8 +30,8 @@ Deno.serve(async (req) => {
     }
   }
 
-  const fn = corpo.anuncio ? "responder_anuncio_srv" : corpo.parceiro ? "responder_parceiro_srv" : "responder_link_srv";
-  const { error } = await sb.rpc(fn, { p_slug: String(corpo.slug || ""), p: corpo.p || {}, p_ip: ip });
+  const fn = corpo.completar ? "completar_anuncio_srv" : corpo.anuncio ? "responder_anuncio_srv" : corpo.parceiro ? "responder_parceiro_srv" : "responder_link_srv";
+  const { data, error } = await sb.rpc(fn, { p_slug: String(corpo.slug || ""), p: corpo.p || {}, p_ip: ip });
   if (error) return json({ ok: false, erro: MSG_USUARIO.test(error.message) ? error.message : "Não foi possível enviar agora. Tente de novo em instantes." });
-  return json({ ok: true });
+  return json({ ok: true, id: (data && data.id) || null });
 });
