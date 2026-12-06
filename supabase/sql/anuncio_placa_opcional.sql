@@ -1,3 +1,6 @@
 -- Página /cotacao: a placa deixou de ser pedida. responder_anuncio_srv aceita placa vazia
 -- (valida só se vier preenchida) e grava placa nula; obs e nota de repetido só citam a placa se existir.
 -- Aplicado via substituição no corpo da função (ver histórico do chat de 06/12/2026).
+-- 06/12: o formulário passou a pedir "Modelo e ano do veículo" (campo carro). responder_anuncio_srv
+-- separa o ano (19xx/20xx, aceita "2015/2016") em crm.ano e o resto em crm.modelo; no lead repetido,
+-- preenche modelo/ano se estiverem vazios e cita o carro na nota.
