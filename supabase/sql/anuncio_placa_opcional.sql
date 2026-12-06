@@ -1,0 +1,3 @@
+-- Página /cotacao: a placa deixou de ser pedida. responder_anuncio_srv aceita placa vazia
+-- (valida só se vier preenchida) e grava placa nula; obs e nota de repetido só citam a placa se existir.
+-- Aplicado via substituição no corpo da função (ver histórico do chat de 06/12/2026).
