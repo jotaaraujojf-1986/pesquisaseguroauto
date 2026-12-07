@@ -940,3 +940,6 @@ body.ar-fit .ar-vazia{min-height:0;overflow:hidden}
 .ar-q-sug{border-left:3px solid #7a5af8}
 .cq-zapj{margin-top:10px}
 .cq-gift{margin:2px 0 10px;font-size:14px;line-height:1.4;color:#515151;text-align:center}
+.cq-info{margin:4px 2px 12px;font-size:13px;line-height:1.45;color:#6b7084}
+.cq-zapico{width:24px;height:24px;border-radius:50%;flex:none}
+.cq-foot .cq-foot-av{font-weight:600;margin-bottom:6px}
