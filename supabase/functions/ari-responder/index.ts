@@ -2,9 +2,9 @@
 // Modos (só administrador com código de verificação):
 //  - teste: conversa que vive só na tela de teste (nada é gravado além do custo);
 //  - modelo "auto": Haiku primeiro; casos difíceis vão para o Sonnet.
-//  - conversa: conversa gravada em ari_contatos/ari_mensagens. Por enquanto só para
-//    clientes SIMULADOS; a conversa real chega pelo WhatsApp na etapa 3.
-// Nada é enviado ao WhatsApp nesta versão.
+//  - conversa: conversa gravada em ari_contatos/ari_mensagens. Cliente simulado: nada sai.
+//    Cliente real (etapa 3): chamado pela função whatsapp (cabeçalho x-ari-interno) e a
+//    resposta é enviada pelo WhatsApp (API oficial da Meta).
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const URL_SB = Deno.env.get("SUPABASE_URL")!;
@@ -64,6 +64,21 @@ function alternar(lista: { role: string; content: string }[]) {
   }
   while (out.length && out[0].role !== "user") out.shift();
   return out;
+}
+
+// envio pela API oficial do WhatsApp (para = null: marcar como lida / digitando)
+async function waEnviar(para: string | null, conteudo: Record<string, unknown>) {
+  const tk = Deno.env.get("WA_TOKEN"), ph = Deno.env.get("WA_PHONE_ID");
+  if (!tk || !ph) return { erro: "WhatsApp não conectado." };
+  try {
+    const r = await fetch(`https://graph.facebook.com/v23.0/${ph}/messages`, {
+      method: "POST", headers: { Authorization: `Bearer ${tk}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ messaging_product: "whatsapp", ...(para ? { recipient_type: "individual", to: para } : {}), ...conteudo }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) return { erro: d?.error?.message || `HTTP ${r.status}` };
+    return { id: d?.messages?.[0]?.id as string };
+  } catch (_) { return { erro: "Falha de conexão com o WhatsApp." }; }
 }
 
 // assuntos que vão direto para o Sonnet, sem passar pelo Haiku
@@ -207,10 +222,14 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
   if (req.method !== "POST") return json({ erro: "método não permitido" }, 405);
 
-  const auth = req.headers.get("Authorization") || "";
-  const usr = createClient(URL_SB, Deno.env.get("SUPABASE_ANON_KEY")!, { auth: { persistSession: false }, global: { headers: { Authorization: auth } } });
-  const { data: admin } = await usr.rpc("is_admin");
-  if (admin !== true) return json({ erro: "Sem permissão." }, 403);
+  // chamada interna da função whatsapp (servidor para servidor, com a chave de serviço)
+  const interno = req.headers.get("x-ari-interno") === Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!interno) {
+    const auth = req.headers.get("Authorization") || "";
+    const usr = createClient(URL_SB, Deno.env.get("SUPABASE_ANON_KEY")!, { auth: { persistSession: false }, global: { headers: { Authorization: auth } } });
+    const { data: admin } = await usr.rpc("is_admin");
+    if (admin !== true) return json({ erro: "Sem permissão." }, 403);
+  }
 
   const chave = Deno.env.get("ANTHROPIC_API_KEY");
   if (!chave) return json({ erro: "A chave da IA (ANTHROPIC_API_KEY) ainda não foi cadastrada no Supabase.", semChave: true }, 503);
@@ -219,7 +238,7 @@ Deno.serve(async (req) => {
   try { corpo = await req.json(); } catch { return json({ erro: "Envio inválido." }, 400); }
 
   const [{ data: aj }, { data: cf }] = await Promise.all([
-    srv.from("ari_ajustes").select("instrucoes, modelo, hora_ini, hora_fim, msg_fora").eq("id", 1).single(),
+    srv.from("ari_ajustes").select("instrucoes, modelo, hora_ini, hora_fim, msg_fora, ligado, digitando_s").eq("id", 1).single(),
     srv.from("config").select("loovi_link").eq("id", 1).single(),
   ]);
   const cfg = { instrucoes: aj?.instrucoes, hora_ini: aj?.hora_ini, hora_fim: aj?.hora_fim, msg_fora: aj?.msg_fora, loovi_link: cf?.loovi_link };
@@ -229,6 +248,7 @@ Deno.serve(async (req) => {
 
   /* ---------- conversa de teste (só na tela) ---------- */
   if (!corpo.contato_id) {
+    if (interno) return json({ erro: "Conversa inválida." }, 400);
     const conversa = Array.isArray(corpo.mensagens) ? corpo.mensagens.slice(-40) : [];
     if (!conversa.length || conversa.some((m: any) => !["user", "assistant"].includes(m?.role) || typeof m?.content !== "string" || m.content.length > 4000) || conversa[conversa.length - 1].role !== "user")
       return json({ erro: "Conversa inválida." }, 400);
@@ -245,12 +265,17 @@ Deno.serve(async (req) => {
   /* ---------- conversa gravada ---------- */
   const { data: ct } = await srv.from("ari_contatos").select("*").eq("id", String(corpo.contato_id)).maybeSingle();
   if (!ct) return json({ erro: "Conversa não encontrada." }, 404);
-  if (!ct.simulado) return json({ erro: "Conversas reais são respondidas pelo WhatsApp (etapa 3)." }, 400);
+  const real = !ct.simulado;
+  if (real && !aj?.ligado) return json({ ok: true, pulou: "desligado" });
   if (ct.estado !== "ativo") return json({ ok: true, pulou: ct.estado });
 
-  const { data: hist } = await srv.from("ari_mensagens").select("autor, texto, extra, criado_em").eq("contato_id", ct.id).order("criado_em", { ascending: false }).limit(60);
+  const { data: hist } = await srv.from("ari_mensagens").select("autor, tipo, texto, extra, criado_em, wa_msg_id").eq("contato_id", ct.id).order("criado_em", { ascending: false }).limit(60);
   const lista = (hist || []).reverse().filter((m) => m.autor !== "sistema").map((m) => {
-    if (m.autor === "cliente") return { role: "user", content: m.texto || "" };
+    if (m.autor === "cliente") {
+      if (m.tipo === "audio") return { role: "user", content: "[O cliente mandou um áudio, que você não consegue ouvir. Peça com gentileza para ele escrever.]" };
+      if (m.tipo === "imagem" || (m.tipo === "outro" && /^(📄|🎬)/.test(m.texto || ""))) return { role: "user", content: `[O cliente mandou um arquivo (${m.texto}), que você não consegue ver. Se for importante, diga que o Jota vai olhar.]` };
+      return { role: "user", content: m.texto || "" };
+    }
     if (m.autor === "jota") return { role: "assistant", content: "[Mensagem do Jota, escrita por ele] " + (m.texto || "") };
     const bt = m.extra?.botoes?.length ? "\nBOTOES: " + m.extra.botoes.join(" | ") : "";
     return { role: "assistant", content: (m.texto || "") + bt };
@@ -258,6 +283,9 @@ Deno.serve(async (req) => {
   const conversa = alternar(lista);
   if (!conversa.length || conversa[conversa.length - 1].role !== "user") return json({ ok: true, nada: true });
 
+  // cliente real: marca como lida e mostra "digitando…" enquanto o Ari pensa
+  const ultCli = [...(hist || [])].reverse().find((m: any) => m.autor === "cliente" && m.wa_msg_id); // hist já está em ordem cronológica
+  if (real && ultCli) await waEnviar(null, { status: "read", message_id: ultCli.wa_msg_id, typing_indicator: { type: "text" } });
   const r: any = await gerarAuto(chave, conversa, modelo, cfg, ct.nome ? `\nNome do contato no WhatsApp: ${ct.nome}.` : "");
   if (r.erro) return json(r, 502);
   garantirApresentacao(r, conversa);
@@ -271,6 +299,24 @@ Deno.serve(async (req) => {
   else if (r.eventos.length) add({ direcao: "int", autor: "sistema", tipo: "outro", texto: "O Ari consultou: " + r.eventos.map((e: any) => e.texto).join(" · "), status: "interna", extra: { eventos: r.eventos } });
   if (r.link) add({ direcao: "out", autor: "ari", tipo: "texto", texto: r.link, status: "simulada", extra: { link: true } });
 
+  if (real) {
+    // o Jota pode ter assumido enquanto o Ari pensava
+    const { data: agoraCt } = await srv.from("ari_contatos").select("estado").eq("id", ct.id).single();
+    if (agoraCt?.estado !== "ativo") return json({ ok: true, pulou: agoraCt?.estado });
+    const espera = Math.max(0, Math.min(10, aj?.digitando_s ?? 0)) * 1000;
+    if (espera) await new Promise((ok) => setTimeout(ok, espera));
+    for (const l of linhas) {
+      if (l.direcao !== "out") continue;
+      const bt = l.extra?.botoes || [];
+      const conteudo = bt.length
+        ? { type: "interactive", interactive: { type: "button", body: { text: String(l.texto).slice(0, 1024) }, action: { buttons: bt.map((t: string, i: number) => ({ type: "reply", reply: { id: "b" + i, title: t.slice(0, 20) } })) } } }
+        : { type: "text", text: { body: l.texto, preview_url: !!l.extra?.link } };
+      const env = await waEnviar(ct.wa_id, conteudo);
+      if (env.erro) { l.status = "erro"; l.erro = env.erro.slice(0, 300); }
+      else { l.status = "enviada"; l.wa_msg_id = env.id; }
+    }
+  }
+
   const muda: any = { ultima_msg_em: new Date(base + linhas.length * 10).toISOString(), atualizado_em: new Date().toISOString() };
   for (const ef of r.efeitos) {
     if (ef.tipo === "dados") {
@@ -282,8 +328,25 @@ Deno.serve(async (req) => {
     }
     if (ef.tipo === "pergunta") {
       if (ef.pergunta) await srv.from("ari_perguntas").insert({ contato_id: ct.id, quem: muda.nome || ct.nome || "Cliente", pergunta: ef.pergunta, origem: ct.simulado ? "teste" : "conversa" });
+      if (real && ef.pergunta) await srv.rpc("notificar", { p_tipo: "ari_pergunta", p_dados: { contato: ct.id, texto: `${muda.nome || ct.nome || "Cliente"} perguntou: ${String(ef.pergunta).slice(0, 120)}` } });
       continue;
     }
+    if (real && ef.tipo === "passar") {
+      if (["quente", "morno", "frio"].includes(ef.temperatura)) muda.temperatura = ef.temperatura;
+      muda.estado = "passado"; if (ef.resumo) muda.resumo = String(ef.resumo).slice(0, 1000); if (ef.nome && !ct.nome) muda.nome = String(ef.nome).slice(0, 80);
+      await srv.from("ari_contatos").update({ nome: muda.nome || ct.nome, resumo: muda.resumo ?? ct.resumo }).eq("id", ct.id);
+      const { data: lid } = await srv.rpc("ari_criar_lead", { p_contato: ct.id, p_resumo: ef.resumo || "", p_temp: muda.temperatura || ct.temperatura || "" });
+      add({ direcao: "int", autor: "sistema", tipo: "outro", texto: "O Ari passou a conversa para você" + (ef.observacoes ? " (" + ef.observacoes + ")" : "") + (lid ? ". O lead entrou no Funil." : "."), status: "interna" });
+      await srv.rpc("notificar", { p_tipo: "ari_lead", p_dados: { contato: ct.id, texto: `${muda.nome || ct.nome || "Cliente"}: ${String(ef.resumo || "quer falar com você").slice(0, 140)}` } });
+      continue;
+    }
+    if (real && ef.tipo === "avisar") {
+      if (ef.resumo) muda.resumo = String(ef.resumo).slice(0, 1000);
+      add({ direcao: "int", autor: "sistema", tipo: "outro", texto: "O Ari te avisou: " + (ef.motivo || "lead quente") + ".", status: "interna" });
+      await srv.rpc("notificar", { p_tipo: "ari_quente", p_dados: { contato: ct.id, texto: `${muda.nome || ct.nome || "Cliente"}: ${String(ef.resumo || ef.motivo || "lead quente").slice(0, 140)}` } });
+      continue;
+    }
+    if (real && ef.tipo === "apagar") { muda.apagar = true; continue; }
     if (ef.tipo === "passar") {
       if (["quente", "morno", "frio"].includes(ef.temperatura)) muda.temperatura = ef.temperatura;
       muda.estado = "passado"; if (ef.resumo) muda.resumo = String(ef.resumo).slice(0, 1000); if (ef.nome && !ct.nome) muda.nome = String(ef.nome).slice(0, 80);
@@ -296,8 +359,17 @@ Deno.serve(async (req) => {
       add({ direcao: "int", autor: "sistema", tipo: "outro", texto: "O cliente pediu para apagar os dados. Na conexão real, o contato e as mensagens seriam apagados e a Loovi avisada.", status: "interna" });
     }
   }
+  if (muda.apagar) {
+    // LGPD: depois de enviar a despedida, apaga conversa e dados e não volta a chamar
+    delete muda.apagar;
+    await srv.from("ari_mensagens").delete().eq("contato_id", ct.id);
+    await srv.from("ari_cotacao").delete().eq("contato_id", ct.id);
+    Object.assign(muda, { estado: "encerrado", nao_contatar: true, nome: null, resumo: null, temperatura: null });
+    linhas.length = 0;
+    add({ direcao: "int", autor: "sistema", tipo: "outro", texto: "O cliente pediu para apagar os dados. A conversa e os dados da cotação foram apagados.", status: "interna" });
+  }
   if (linhas.length) await srv.from("ari_mensagens").insert(linhas);
   await srv.from("ari_contatos").update(muda).eq("id", ct.id);
-  await srv.from("ari_uso").insert({ origem: "teste", contato_id: ct.id, modelo: r.modelo, tokens_entrada: r.uso.entrada + r.uso.cacheGrava, tokens_cache: r.uso.cache, tokens_saida: r.uso.saida, custo_usd: r.uso.custo_usd.toFixed(5) });
+  await srv.from("ari_uso").insert({ origem: real ? "whatsapp" : "teste", contato_id: ct.id, modelo: r.modelo, tokens_entrada: r.uso.entrada + r.uso.cacheGrava, tokens_cache: r.uso.cache, tokens_saida: r.uso.saida, custo_usd: r.uso.custo_usd.toFixed(5) });
   return json({ ok: true, estado: muda.estado || ct.estado, uso: r.uso });
 });

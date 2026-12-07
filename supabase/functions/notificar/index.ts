@@ -5,7 +5,8 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 
 const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
-const PADRAO: Record<string, boolean> = { quente: true, outros: false, resumo: true, equipe: false, link: true, venda: true };
+const PADRAO: Record<string, boolean> = { quente: true, outros: false, resumo: true, equipe: false, link: true, venda: true,
+  ari_lead: true, ari_quente: true, ari_resposta: true, ari_janela: true, ari_pergunta: true, silencio: true };
 const brl = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const primeiro = (n?: string | null) => (n || "").trim().split(/\s+/)[0] || "";
 const horaSP = (iso: string) => new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
@@ -59,7 +60,7 @@ async function crmNovo(id: string) {
     via = `indicado por ${pa?.nome || "parceiro"}`;
   } else if (c.origem === "anuncio_meta") {
     quem = c.entrevistador_id ? await perfil(c.entrevistador_id) : null;
-    carro = c.placa || "";
+    carro = [c.modelo, c.ano].filter(Boolean).join(" ") || c.placa || "";
     via = quem?.papel === "admin" ? "pelo anúncio (Meta)" : `pelo anúncio de ${primeiro(quem?.nome)}`;
   } else return 0;
   const quente = classe === "quente";
@@ -123,6 +124,15 @@ async function dia(id: string, fim: boolean) {
   return enviar((await admins()).filter((a) => quer(a, "equipe")), { title: fim ? "Dia encerrado" : "Dia iniciado", body: corpo, url: "/?aba=diario", tag: "dia-" + pr.id + (fim ? "-fim" : "") });
 }
 
+// avisos do Ari (WhatsApp); "silencio" segura os avisos das 22h às 7h
+const ARI_TIT: Record<string, string> = { ari_lead: "Lead pronto para você", ari_quente: "Lead quente no WhatsApp", ari_resposta: "Mensagem no WhatsApp", ari_pergunta: "O Ari não soube responder", ari_janela: "Janela de 24h fechando" };
+async function ari(tipo: string, d: any) {
+  const h = Number(new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", hourCycle: "h23" }).format(new Date()));
+  const noite = h >= 22 || h < 7;
+  const alvo = (await admins()).filter((a) => quer(a, tipo) && !(noite && quer(a, "silencio")));
+  return enviar(alvo, { title: (tipo === "ari_resposta" && d.novo ? "Cliente novo no WhatsApp" : ARI_TIT[tipo]), body: String(d.texto || "").slice(0, 180), url: "/?aba=ari", tag: tipo + "-" + (d.contato || "") });
+}
+
 async function resumo() {
   const { data: r } = await sb.rpc("contagem_retornos");
   const hoje = r?.hoje || 0, atr = r?.atrasados || 0;
@@ -155,6 +165,7 @@ Deno.serve(async (req) => {
     else if (corpo.tipo === "dia_inicio") n = await dia(d.id, false);
     else if (corpo.tipo === "dia_fim") n = await dia(d.id, true);
     else if (corpo.tipo === "resumo") n = await resumo();
+    else if (ARI_TIT[corpo.tipo]) n = await ari(corpo.tipo, d);
     return json({ ok: true, enviados: n });
   } catch (e: any) {
     console.error(e);
