@@ -47,7 +47,6 @@ export default function Zap() {
         </a>
 
         <ul style={{ listStyle: "none", padding: 0, margin: "22px 0 0", textAlign: "left", fontSize: 15, color: "#2b3240", display: "grid", gap: 10 }}>
-          <li>✓ Atendimento por mim, sem robô</li>
           <li>✓ Cotação sem compromisso</li>
           <li>✓ Planos a partir de R$ 99,90/mês*</li>
         </ul>
