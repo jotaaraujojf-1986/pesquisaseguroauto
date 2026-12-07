@@ -944,3 +944,13 @@ body.ar-fit .ar-vazia{min-height:0;overflow:hidden}
 .cq-zapico{width:24px;height:24px;border-radius:50%;flex:none}
 .cq-foot .cq-foot-av{font-weight:600;margin-top:8px}
 .notice.ok{background:var(--ok-soft);color:var(--ok)}
+/* dados do lead recolhíveis (tela larga) */
+.ar-recolher{display:none;flex:none;width:30px;height:30px;border:0;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer;place-items:center}
+.ar-recolher:hover{background:var(--line)}
+.ar-recolher svg{width:18px;height:18px}
+@media (min-width:1241px){
+  .ar-recolher{display:grid}
+  .ar-conv.com-sel.lead-off{grid-template-columns:300px minmax(0,1fr)}
+  .ar-conv.lead-off .ar-lead{display:none}
+  .ar-conv.lead-off .ar-mais.ar-i-lead{display:grid}
+}
