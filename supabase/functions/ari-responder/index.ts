@@ -210,6 +210,24 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
         efeitos.push({ tipo: "avisar", ...e });
         eventos.push({ tipo: "avisar", texto: "Avisou o Jota: " + (e.motivo || "lead quente"), detalhe: e.resumo || "" });
       } else if (u.name === "anotar_dados") {
+        // confere CPF (dígitos verificadores) e CEP (ViaCEP) antes de guardar
+        const avisos: string[] = [];
+        if (e.cpf) {
+          const d = String(e.cpf).replace(/\D/g, "");
+          if (!cpfValido(d)) { avisos.push("O CPF informado não é válido (os dígitos não conferem). Não foi anotado. Peça com gentileza para o cliente conferir e mandar de novo, sem acusar."); delete e.cpf; }
+        }
+        if (e.cep) {
+          const d = String(e.cep).replace(/\D/g, "");
+          if (d.length !== 8) { avisos.push("O CEP precisa ter 8 dígitos. Não foi anotado. Peça para o cliente conferir."); delete e.cep; }
+          else {
+            try {
+              const v = await (await fetch(`https://viacep.com.br/ws/${d}/json/`, { signal: AbortSignal.timeout(4000) })).json();
+              if (v?.erro) { avisos.push("O CEP informado não existe. Não foi anotado. Peça com gentileza para o cliente conferir."); delete e.cep; }
+              else avisos.push(`CEP confere: ${[v.logradouro, v.bairro, v.localidade + "/" + v.uf].filter(Boolean).join(", ")}. Se for diferente do que o cliente escreveu, confirme com ele.`);
+            } catch (_) { /* ViaCEP fora do ar: anota sem conferir */ }
+          }
+        }
+        if (avisos.length) saida = avisos.join(" ");
         efeitos.push({ tipo: "dados", ...e });
         const rot: Record<string, string> = { nome: "nome", nome_completo: "nome completo", veiculo: "veículo", placa: "placa", uso: "uso", seguro_atual: "seguro atual", cidade: "cidade", uf: "UF", cpf: "CPF", email: "e-mail", cep: "CEP", endereco: "endereço", temperatura: "temperatura" };
         eventos.push({ tipo: "dados", texto: "Anotou: " + Object.keys(e).filter((k) => e[k] && rot[k]).map((k) => rot[k]).join(", ") });
