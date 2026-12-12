@@ -81,6 +81,23 @@ async function waEnviar(para: string | null, conteudo: Record<string, unknown>) 
   } catch (_) { return { erro: "Falha de conexão com o WhatsApp." }; }
 }
 
+// máscara do CPF feita pelo sistema (a IA às vezes erra os dígitos): ***.456.789-**
+function cpfValido(c: string) {
+  if (!/^\d{11}$/.test(c) || /^(\d)\1{10}$/.test(c)) return false;
+  for (const n of [9, 10]) {
+    let s = 0;
+    for (let i = 0; i < n; i++) s += Number(c[i]) * (n + 1 - i);
+    if (((s * 10) % 11) % 10 !== Number(c[n])) return false;
+  }
+  return true;
+}
+function mascararCpf(texto: string, conversa: { role: string; content: string }[]) {
+  let cpf = "";
+  for (const m of conversa) if (m.role === "user") for (const x of m.content.match(/\b\d{3}\.?\d{3}\.?\d{3}-?\d{2}\b/g) || []) { const d = x.replace(/\D/g, ""); if (cpfValido(d)) cpf = d; }
+  const masc = cpf.length === 11 ? `***.${cpf.slice(3, 6)}.${cpf.slice(6, 9)}-**` : "***.***.***-**";
+  return texto.replace(/[\d*]{3}\.[\d*]{3}\.[\d*]{3}-[\d*]{2}/g, masc).replace(/\b\d{11}\b/g, (x) => (x === cpf ? masc : x));
+}
+
 // assuntos que vão direto para o Sonnet, sem passar pelo Haiku
 const DIFICIL = /\b(golpe|susep|confi[aá]vel|n[aã]o paga|processo|procon|reclama|bati|batida|acidente|colis[aã]o|terceir|sinistro|roubad|furtad|perda total|franquia|participa[cç][aã]o obrigat|indeniza|cancel)/i;
 
@@ -255,6 +272,7 @@ Deno.serve(async (req) => {
     const r: any = await gerarAuto(chave, conversa, modelo, cfg);
     if (r.erro) return json(r, 502);
     garantirApresentacao(r, conversa);
+    r.texto = mascararCpf(r.texto || "", conversa);
     await sugerir(r, conversa[conversa.length - 1].content, null, "teste", "Teste no painel");
     await srv.from("ari_uso").insert({ origem: "teste", modelo: r.modelo, tokens_entrada: r.uso.entrada + r.uso.cacheGrava, tokens_cache: r.uso.cache, tokens_saida: r.uso.saida, custo_usd: r.uso.custo_usd.toFixed(5) });
     for (const ef of r.efeitos) if (ef.tipo === "pergunta" && ef.pergunta) await srv.from("ari_perguntas").insert({ pergunta: ef.pergunta, quem: "Teste no painel", origem: "teste" });
@@ -289,6 +307,7 @@ Deno.serve(async (req) => {
   const r: any = await gerarAuto(chave, conversa, modelo, cfg, ct.nome ? `\nNome do contato no WhatsApp: ${ct.nome}.` : "");
   if (r.erro) return json(r, 502);
   garantirApresentacao(r, conversa);
+  r.texto = mascararCpf(r.texto || "", conversa);
   await sugerir(r, conversa[conversa.length - 1].content, ct.id, ct.simulado ? "teste" : "conversa", ct.nome || "Cliente");
 
   // grava as respostas na ordem em que o cliente veria
