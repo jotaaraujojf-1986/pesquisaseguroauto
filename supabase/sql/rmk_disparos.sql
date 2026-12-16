@@ -14,7 +14,6 @@ create table if not exists public.rmk_disparos (
 create index if not exists rmk_disparos_crm on public.rmk_disparos(crm_id, criado_em desc);
 create index if not exists rmk_disparos_fila on public.rmk_disparos(criado_em) where status = 'fila';
 alter table public.rmk_disparos enable row level security;
-drop policy if exists rmk_disparos_admin on public.rmk_disparos;
 create policy rmk_disparos_admin on public.rmk_disparos for all using (public.is_admin()) with check (public.is_admin());
 
 alter table public.ari_ajustes
@@ -38,5 +37,4 @@ begin
     timeout_milliseconds := 150000);
 end $$;
 revoke execute on function public.rmk_processar() from public, anon, authenticated;
-select cron.unschedule('rmk-processar') where exists (select 1 from cron.job where jobname = 'rmk-processar');
 select cron.schedule('rmk-processar', '*/10 * * * *', 'select public.rmk_processar()');
