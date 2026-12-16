@@ -18,3 +18,12 @@
   link ou anúncio), mandar automaticamente um modelo de mensagem aprovado pela Meta (categoria marketing, ~US$ 0,07),
   com botões "Quero" / "Agora não"; se o cliente responder, o Ari segue a conversa. Mornos e frios: o Jota decide.
 - Rever o texto de autorização da pesquisa para citar o assistente virtual.
+
+## Disparo do remarketing (16/12/2026)
+- SQL: `supabase/sql/rmk_disparos.sql` (tabela `rmk_disparos`, campos `rmk_*` em `ari_ajustes`, cron `rmk-processar` a cada 10 min).
+- Função `whatsapp`: ações `rmk_status`, `rmk_enfileirar`, `rmk_cancelar`, `rmk_pausar`; `processar_fila` (cron, x-segredo).
+  Envia o modelo `remarketing_cotacao` (Marketing, pt_BR, {{1}} = primeiro nome; botões rápidos "Quero a cotação" = RMK_SIM,
+  "Não quero mais receber" = RMK_NAO). Seg–sáb 9h–19h, lotes de até 10, 4–9 s entre envios. Recheca cada lead na hora de enviar.
+- Freio: pausa sozinho se a qualidade do número estiver média/baixa, se o modelo for recusado/pausado, ou por webhook.
+  No webhook da Meta, assinar também: `phone_number_quality_update`, `message_template_quality_update`, `message_template_status_update`.
+- RMK_NAO: lead vira "Não contatar" e recebe confirmação. RMK_SIM: lead volta para "Novo" com retorno hoje e aviso de quente.

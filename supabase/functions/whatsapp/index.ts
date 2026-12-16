@@ -2,6 +2,8 @@
 //  - GET: verificação do webhook pela Meta (hub.verify_token = WA_VERIFY_TOKEN).
 //  - POST da Meta (com X-Hub-Signature-256): mensagens recebidas e status das enviadas.
 //  - POST do painel (administrador logado): { acao: "enviar", contato_id, texto, link? } envia como Jota.
+//    Remarketing: { acao: "rmk_status" | "rmk_enfileirar" (crm_ids) | "rmk_cancelar" | "rmk_pausar" (pausar: bool) }.
+//  - POST do banco (pg_cron, x-segredo = notif_segredo): { acao: "processar_fila" } envia um lote do remarketing.
 // Segredos: WA_TOKEN, WA_PHONE_ID, WA_APP_SECRET, WA_VERIFY_TOKEN.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -36,7 +38,7 @@ async function waEnviar(para: string, conteudo: Record<string, unknown>) {
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) return { erro: d?.error?.message || `HTTP ${r.status}`, codigo: d?.error?.code };
-    return { id: d?.messages?.[0]?.id as string };
+    return { id: d?.messages?.[0]?.id as string, waId: d?.contacts?.[0]?.wa_id as string | undefined };
   } catch (_) { return { erro: "Falha de conexão com o WhatsApp." }; }
 }
 
@@ -83,6 +85,12 @@ async function receber(valor: any) {
     const muda: any = { status: st };
     if (st === "erro") muda.erro = String(s.errors?.[0]?.title || s.errors?.[0]?.message || "Falha no envio").slice(0, 300);
     await srv.from("ari_mensagens").update(muda).eq("wa_msg_id", s.id).neq("status", "lida");
+    // disparos do remarketing: só avança (enviada -> entregue -> lida); erro registra o motivo
+    const ordem = ["enviada", "entregue", "lida"];
+    if (st === "erro") {
+      const cod = Number(s.errors?.[0]?.code || 0);
+      await srv.from("rmk_disparos").update({ status: "erro", erro: cod === 131049 ? "A Meta segurou a mensagem para não cansar a pessoa (limite de marketing por pessoa). Tente daqui a alguns dias." : muda.erro }).eq("wa_msg_id", s.id).in("status", ordem);
+    } else await srv.from("rmk_disparos").update({ status: st }).eq("wa_msg_id", s.id).in("status", ordem.slice(0, ordem.indexOf(st)));
   }
   const nomes: Record<string, string> = {};
   for (const c of valor?.contacts || []) if (c.wa_id) nomes[c.wa_id] = c.profile?.name || "";
@@ -93,6 +101,10 @@ async function receber(valor: any) {
     const agora = new Date().toISOString();
     const janela = new Date(Date.now() + 24 * 3600e3).toISOString();
     let { data: ct } = await srv.from("ari_contatos").select("*").eq("wa_id", waId).maybeSingle();
+    if (!ct) {
+      const { data: porNum } = await srv.from("ari_contatos").select("*").eq("whats", await normalizar(waId)).eq("simulado", false).maybeSingle();
+      if (porNum) { await srv.from("ari_contatos").update({ wa_id: waId }).eq("id", porNum.id); ct = { ...porNum, wa_id: waId }; }
+    }
     let novo = false;
     if (!ct) {
       const { data, error } = await srv.from("ari_contatos").insert({
@@ -117,12 +129,141 @@ async function receber(valor: any) {
     }
     await srv.from("ari_contatos").update(muda).eq("id", ct.id);
 
-    const { data: aj } = await srv.from("ari_ajustes").select("ligado").eq("id", 1).single();
+    const rmk = await respostaRmk({ ...ct, ...muda }, m);
     const nome = muda.nome || ct.nome || "Cliente";
+    if (rmk === "saiu") { await srv.rpc("notificar", { p_tipo: "ari_resposta", p_dados: { contato: ct.id, texto: `${nome} pediu para não receber mais mensagens (remarketing).`, novo } }); continue; }
+    if (rmk === "sim") await srv.rpc("notificar", { p_tipo: "ari_quente", p_dados: { contato: ct.id, texto: `${nome} respondeu o remarketing: quer a cotação!` } });
+    const { data: aj } = await srv.from("ari_ajustes").select("ligado").eq("id", 1).single();
     if (estado === "ativo" && aj?.ligado) tarefas.push(chamarAri(ct.id, msg.id));
     else await srv.rpc("notificar", { p_tipo: "ari_resposta", p_dados: { contato: ct.id, texto: `${nome}: ${texto.slice(0, 120)}`, novo } });
   }
   return tarefas;
+}
+
+/* ================= Remarketing (disparo com modelo aprovado) ================= */
+const RMK_DIAS = 30;
+const SP_HORA = () => Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/Sao_Paulo", hour: "numeric", hour12: false }).format(new Date()));
+const SP_DIA = () => new Intl.DateTimeFormat("en-US", { timeZone: "America/Sao_Paulo", weekday: "short" }).format(new Date());
+const conectado = () => !!(env("WA_TOKEN") && env("WA_PHONE_ID"));
+const hojeBR = () => new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "2-digit" }).format(new Date());
+const hojeISO = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
+const AUTORIZADAS = ["ari", "anuncio_meta", "link"];
+
+async function pausarRmk(motivo: string) {
+  const { data: aj } = await srv.from("ari_ajustes").select("rmk_pausado").eq("id", 1).single();
+  if (aj?.rmk_pausado) return;
+  await srv.from("ari_ajustes").update({ rmk_pausado: true, rmk_pausa_motivo: motivo.slice(0, 300) }).eq("id", 1);
+  await srv.rpc("notificar", { p_tipo: "ari_resposta", p_dados: { texto: "Disparo de remarketing pausado: " + motivo.slice(0, 120) } });
+}
+
+async function qualidadeNumero(): Promise<string> {
+  try {
+    const r = await fetch(`${GRAPH}/${env("WA_PHONE_ID")}?fields=quality_rating`, { headers: { Authorization: `Bearer ${env("WA_TOKEN")}` } });
+    const d = await r.json().catch(() => ({}));
+    return String(d?.quality_rating || "").toUpperCase();
+  } catch (_) { return ""; }
+}
+
+// lead pode receber? perdido, sem "não contatar", com autorização e respeitando 30 dias
+function rmkElegivel(c: any) {
+  if (!c || c.status !== "perdido" || c.nao_contatar || c.excluido || !c.whats) return "não está mais como perdido, pediu para não ser contatado ou está sem WhatsApp";
+  if (c.origem && !c.entrevista_id && !c.contato_autorizado && !AUTORIZADAS.includes(c.origem)) return "não tem autorização de contato";
+  const base = Math.max(new Date(c.perdido_em || c.atualizado_em || 0).getTime(), c.remarketing_em ? new Date(c.remarketing_em).getTime() : 0);
+  if (Date.now() - base < RMK_DIAS * 86400e3) return "ainda não passaram 30 dias";
+  return "";
+}
+
+async function crmComPesquisa(ids: string[]) {
+  const { data } = await srv.from("crm").select("id, nome, whats, status, nao_contatar, excluido, origem, entrevista_id, contato_autorizado, perdido_em, atualizado_em, remarketing_em, remarketing_qtd, notas").in("id", ids);
+  const lista = data || [];
+  // leads da pesquisa: nome e WhatsApp ficam na entrevista
+  const ents = lista.filter((c: any) => c.entrevista_id && (!c.nome || !c.whats)).map((c: any) => c.entrevista_id);
+  if (ents.length) {
+    const { data: es } = await srv.from("entrevistas").select("id, nome, whats").in("id", ents);
+    for (const c of lista as any[]) { const e = (es || []).find((x: any) => x.id === c.entrevista_id); if (e) { c.nome = c.nome || e.nome; c.whats = c.whats || e.whats; } }
+  }
+  return lista as any[];
+}
+
+async function processarFila() {
+  if (!conectado()) return { ok: false, motivo: "WhatsApp não conectado" };
+  const { data: aj } = await srv.from("ari_ajustes").select("rmk_pausado, rmk_modelo, rmk_idioma, rmk_lote").eq("id", 1).single();
+  if (aj?.rmk_pausado) return { ok: false, motivo: "pausado" };
+  const h = SP_HORA(), dia = SP_DIA();
+  if (dia === "Sun" || h < 9 || h >= 19) return { ok: false, motivo: "fora do horário (seg a sáb, 9h às 19h)" };
+  const q = await qualidadeNumero();
+  if (q === "RED" || q === "YELLOW") { await pausarRmk(`a qualidade do número caiu (${q === "RED" ? "baixa" : "média"}). Espere melhorar antes de retomar.`); return { ok: false, motivo: "qualidade" }; }
+  const { data: fila } = await srv.from("rmk_disparos").select("*").eq("status", "fila").order("criado_em").limit(Math.min(aj?.rmk_lote || 10, 12));
+  let enviados = 0;
+  for (const it of fila || []) {
+    const [c] = await crmComPesquisa([it.crm_id]);
+    const motivo = rmkElegivel(c);
+    if (motivo) { await srv.from("rmk_disparos").update({ status: "cancelada", erro: "Não enviada: " + motivo }).eq("id", it.id); continue; }
+    const para = "55" + String(c.whats).replace(/\D/g, "").replace(/^55(?=\d{10,11}$)/, "");
+    const primeiro = String(c.nome || "").trim().split(/\s+/)[0] || "tudo bem";
+    const r: any = await waEnviar(para, {
+      type: "template",
+      template: {
+        name: aj?.rmk_modelo || "remarketing_cotacao", language: { code: aj?.rmk_idioma || "pt_BR" },
+        components: [
+          { type: "body", parameters: [{ type: "text", text: primeiro }] },
+          { type: "button", sub_type: "quick_reply", index: "0", parameters: [{ type: "payload", payload: "RMK_SIM" }] },
+          { type: "button", sub_type: "quick_reply", index: "1", parameters: [{ type: "payload", payload: "RMK_NAO" }] },
+        ],
+      },
+    });
+    if (r.erro) {
+      await srv.from("rmk_disparos").update({ status: "erro", erro: String(r.erro).slice(0, 300) }).eq("id", it.id);
+      // modelo pausado/desativado/inexistente: para tudo
+      if ([132000, 132001, 132015, 132016, 132005, 132012].includes(Number(r.codigo)) || /template/i.test(String(r.erro))) { await pausarRmk("o WhatsApp recusou o modelo de mensagem: " + r.erro); break; }
+      continue;
+    }
+    const agora = new Date().toISOString();
+    await srv.from("rmk_disparos").update({ status: "enviada", wa_msg_id: r.id, enviado_em: agora, erro: null }).eq("id", it.id);
+    const notas = [...(Array.isArray(c.notas) ? c.notas : []), { quando: hojeBR(), txt: "Remarketing: mensagem automática enviada pelo WhatsApp." }];
+    await srv.from("crm").update({ remarketing_em: agora, remarketing_qtd: (c.remarketing_qtd || 0) + 1, notas }).eq("id", c.id);
+    // conversa no Ari ligada ao lead, para as respostas caírem no lugar certo
+    const waId = r.waId || para;
+    let { data: ct } = await srv.from("ari_contatos").select("id").eq("wa_id", waId).maybeSingle();
+    if (!ct) {
+      const { data: ct2 } = await srv.from("ari_contatos").select("id").eq("whats", await normalizar(para)).maybeSingle();
+      ct = ct2;
+    }
+    if (ct) await srv.from("ari_contatos").update({ crm_id: c.id, ultima_msg_em: agora, atualizado_em: agora }).eq("id", ct.id);
+    else {
+      const { data: novo } = await srv.from("ari_contatos").insert({ wa_id: waId, whats: await normalizar(para), nome: c.nome || null, estado: "ativo", simulado: false, crm_id: c.id, ultima_msg_em: agora, criado_em: agora, atualizado_em: agora }).select("id").single();
+      ct = novo;
+    }
+    if (ct) await srv.from("ari_mensagens").insert({ contato_id: ct.id, wa_msg_id: r.id, direcao: "out", autor: "jota", tipo: "texto", texto: `[Remarketing] Modelo "${aj?.rmk_modelo}" enviado para ${primeiro}.`, status: "enviada", criado_em: agora, extra: { remarketing: true } });
+    enviados++;
+    await dorme(4000 + Math.floor(Math.random() * 5000)); // espaça os envios
+  }
+  return { ok: true, enviados };
+}
+
+// resposta a um disparo: botões do modelo ou qualquer mensagem do lead
+async function respostaRmk(ct: any, m: any): Promise<"saiu" | "sim" | "" > {
+  if (!ct?.crm_id) return "";
+  const payload = String(m.button?.payload || m.interactive?.button_reply?.id || "");
+  const { data: d } = await srv.from("rmk_disparos").select("id, status").eq("crm_id", ct.crm_id).in("status", ["enviada", "entregue", "lida", "respondeu"]).order("criado_em", { ascending: false }).limit(1).maybeSingle();
+  if (!d) return "";
+  const agora = new Date().toISOString();
+  if (payload === "RMK_NAO") {
+    await srv.from("rmk_disparos").update({ status: "saiu", respondeu_em: agora }).eq("id", d.id);
+    await srv.from("crm").update({ nao_contatar: true, atualizado_em: agora }).eq("id", ct.crm_id);
+    await srv.from("ari_contatos").update({ nao_contatar: true, estado: "encerrado" }).eq("id", ct.id);
+    const r: any = await waEnviar(ct.wa_id, { type: "text", text: { body: "Tudo certo, não vou mais te mandar mensagens. Se um dia precisar de uma cotação de seguro, é só me chamar aqui. Obrigado!" } });
+    if (r.id) await srv.from("ari_mensagens").insert({ contato_id: ct.id, wa_msg_id: r.id, direcao: "out", autor: "jota", tipo: "texto", texto: "Tudo certo, não vou mais te mandar mensagens. Se um dia precisar de uma cotação de seguro, é só me chamar aqui. Obrigado!", status: "enviada", criado_em: agora });
+    return "saiu";
+  }
+  if (d.status !== "respondeu") await srv.from("rmk_disparos").update({ status: "respondeu", respondeu_em: agora }).eq("id", d.id);
+  if (payload === "RMK_SIM") {
+    const { data: c } = await srv.from("crm").select("notas").eq("id", ct.crm_id).single();
+    const notas = [...(Array.isArray(c?.notas) ? c.notas : []), { quando: hojeBR(), txt: "Remarketing: respondeu que quer a cotação. Voltou ao funil." }];
+    await srv.from("crm").update({ status: "novo", retorno: hojeISO(), notas, atualizado_em: agora }).eq("id", ct.crm_id);
+    return "sim";
+  }
+  return "";
 }
 
 Deno.serve(async (req) => {
@@ -144,10 +285,23 @@ Deno.serve(async (req) => {
     let d: any = {};
     try { d = JSON.parse(corpo); } catch { return new Response("ok"); }
     const tarefas: Promise<unknown>[] = [];
-    for (const e of d.entry || []) for (const ch of e.changes || []) if (ch.field === "messages") tarefas.push(...(await receber(ch.value)));
+    for (const e of d.entry || []) for (const ch of e.changes || []) {
+      if (ch.field === "messages") tarefas.push(...(await receber(ch.value)));
+      // freio: qualidade do número ou do modelo caiu
+      if (ch.field === "phone_number_quality_update" && /FLAGGED|DOWNGRADE|RESTRICT/i.test(String(ch.value?.event || ""))) await pausarRmk("a Meta sinalizou queda de qualidade do número (" + ch.value?.event + ").");
+      if (ch.field === "message_template_quality_update" && /RED|YELLOW/i.test(String(ch.value?.new_quality_score || ""))) await pausarRmk(`o modelo "${ch.value?.message_template_name || ""}" caiu de qualidade.`);
+      if (ch.field === "message_template_status_update" && /PAUSED|DISABLED|REJECTED/i.test(String(ch.value?.event || ""))) await pausarRmk(`o modelo "${ch.value?.message_template_name || ""}" foi ${ch.value?.event}.`);
+    }
     // responde já à Meta; o Ari responde em segundo plano
     if (tarefas.length) (globalThis as any).EdgeRuntime?.waitUntil?.(Promise.all(tarefas));
     return new Response("ok");
+  }
+
+  // banco (pg_cron): processa a fila do remarketing
+  if (req.headers.get("x-segredo")) {
+    const { data: seg } = await srv.rpc("segredos_push");
+    if (!seg?.notif_segredo || req.headers.get("x-segredo") !== seg.notif_segredo) return new Response("proibido", { status: 403 });
+    return json(await processarFila());
   }
 
   // painel: enviar como Jota
@@ -156,6 +310,32 @@ Deno.serve(async (req) => {
   const { data: admin } = await usr.rpc("is_admin");
   if (admin !== true) return json({ erro: "Sem permissão." }, 403);
   const b = await req.json().catch(() => ({}));
+  if (b.acao === "rmk_status") {
+    const { data: aj } = await srv.from("ari_ajustes").select("rmk_pausado, rmk_pausa_motivo, rmk_modelo, rmk_lote").eq("id", 1).single();
+    return json({ conectado: conectado(), qualidade: conectado() ? await qualidadeNumero() : "", ...aj });
+  }
+  if (b.acao === "rmk_pausar") {
+    await srv.from("ari_ajustes").update({ rmk_pausado: !!b.pausar, rmk_pausa_motivo: b.pausar ? "Pausado por você." : null }).eq("id", 1);
+    return json({ ok: true });
+  }
+  if (b.acao === "rmk_cancelar") {
+    await srv.from("rmk_disparos").update({ status: "cancelada", erro: "Cancelada por você." }).eq("status", "fila");
+    return json({ ok: true });
+  }
+  if (b.acao === "rmk_enfileirar") {
+    const ids = (Array.isArray(b.crm_ids) ? b.crm_ids : []).map(String).slice(0, 500);
+    if (!ids.length) return json({ erro: "Nenhum lead escolhido." }, 400);
+    const { data: jaFila } = await srv.from("rmk_disparos").select("crm_id").in("crm_id", ids).eq("status", "fila");
+    const naFila = new Set((jaFila || []).map((x: any) => x.crm_id));
+    const lista = await crmComPesquisa(ids);
+    const linhas: any[] = [], pulados: string[] = [];
+    for (const c of lista) {
+      const motivo = naFila.has(c.id) ? "já está na fila" : rmkElegivel(c);
+      if (motivo) pulados.push(`${c.nome || "Lead"}: ${motivo}`); else linhas.push({ crm_id: c.id, whats: c.whats, nome: c.nome || null });
+    }
+    if (linhas.length) { const { error } = await srv.from("rmk_disparos").insert(linhas); if (error) return json({ erro: error.message }, 500); }
+    return json({ ok: true, enfileirados: linhas.length, pulados });
+  }
   if (b.acao !== "enviar") return json({ erro: "Ação inválida." }, 400);
   const texto = String(b.texto || "").trim().slice(0, 4000);
   if (!texto) return json({ erro: "Mensagem vazia." }, 400);
