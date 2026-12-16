@@ -6,3 +6,8 @@
 - Migração `backup_semanal`: bucket privado `backups` (só admin lê), função `backup_semanal()` e tarefa
   `backup-semanal` (domingo 6h07 UTC). Função `backup` salva crm, entrevistas, parceiros, profiles,
   ari_contatos, ari_respostas e config em `backup-AAAA-MM-DD.json`; mantém 8 cópias. Download na aba Equipe.
+
+# Remarketing (16/12/2026)
+- Migração `crm_remarketing`: colunas `crm.perdido_em` (gatilho `crm_perdido` preenche ao virar "perdido" e limpa ao sair),
+  `remarketing_em` e `remarketing_qtd`. Tela Vendas > Remarketing: perdidos com WhatsApp, sem "não contatar";
+  "prontos" = 30 dias desde a perda e desde a última tentativa; filtro de seguro vencendo em até 2 meses (venc_mes).
