@@ -226,7 +226,7 @@ async function processarFila() {
     const waId = r.waId || para;
     let { data: ct } = await srv.from("ari_contatos").select("id").eq("wa_id", waId).maybeSingle();
     if (!ct) {
-      const { data: ct2 } = await srv.from("ari_contatos").select("id").eq("whats", await normalizar(para)).maybeSingle();
+      const { data: ct2 } = await srv.from("ari_contatos").select("id").eq("whats", await normalizar(para)).eq("simulado", false).maybeSingle();
       ct = ct2;
     }
     if (ct) await srv.from("ari_contatos").update({ crm_id: c.id, ultima_msg_em: agora, atualizado_em: agora }).eq("id", ct.id);
