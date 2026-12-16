@@ -11,3 +11,6 @@
 - Migração `crm_remarketing`: colunas `crm.perdido_em` (gatilho `crm_perdido` preenche ao virar "perdido" e limpa ao sair),
   `remarketing_em` e `remarketing_qtd`. Tela Vendas > Remarketing: perdidos com WhatsApp, sem "não contatar";
   "prontos" = 30 dias desde a perda e desde a última tentativa; filtro de seguro vencendo em até 2 meses (venc_mes).
+- Migração `crm_motivo_perda`: `crm.motivo_perda` (preco, outro_seguro, sumiu, sem_interesse, sem_carro, nao_aceito, outro);
+  o gatilho limpa o motivo quando o lead sai de "perdido". Ficha do lead mostra o campo quando a etapa é Perdido;
+  Remarketing filtra por motivo e a mensagem do WhatsApp muda conforme o motivo. Filtro padrão: Todos os perdidos.
