@@ -173,7 +173,15 @@ async function robo(link0, d) {
       const st = await estado(page);
       if (/\/proposta/.test(st.url) && !/demo/.test(st.url)) {
         await new Promise((r) => setTimeout(r, 2500)); // espera os valores carregarem
+        const ckAntes = ((await page.cookies()).find((c) => c.name === "loovi-proposta-id") || {}).value || null;
+        const reqs = [];
+        const ouvir = (r) => { if (!/\.(js|css|png|jpg|webp|svg|woff2?)(\?|$)/.test(r.url()) && !/google|facebook|tiktok|clarity|segment|kwai|taboola|hy\.loovi/.test(r.url())) reqs.push(`${r.method()} ${r.url().slice(0, 160)}${r.headers()["next-action"] ? " [server action]" : ""}`); };
+        page.on("request", ouvir);
         const adicionais = await marcarAdicionais(page, d);
+        await new Promise((r) => setTimeout(r, 2500));
+        page.off("request", ouvir);
+        const ckDepois = ((await page.cookies()).find((c) => c.name === "loovi-proposta-id") || {}).value || null;
+        etapas.push({ momento: "rede ao marcar adicionais", reqs: reqs.slice(0, 30), ckAntes, ckDepois });
         await page.waitForNetworkIdle({ idleTime: 800, timeout: 8000 }).catch(() => {});
         etapas.push({ momento: "adicionais", adicionais });
         const fim = await estado(page);
