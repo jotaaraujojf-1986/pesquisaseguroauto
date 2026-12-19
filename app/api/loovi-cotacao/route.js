@@ -231,7 +231,6 @@ body{font-family:Poppins,sans-serif;color:#141a2e;font-size:10pt;line-height:1.4
   <div class="nota"><b>Valores calculados para você.</b><p>Os valores foram calculados no sistema da Loovi com os dados do seu veículo. Seu executivo confirma tudo com você antes da contratação.</p></div>
   <div class="h3t">Seu plano, por dentro</div><div class="big"><div>Mais segurança.<br>Menos imprevistos.</div></div>
   ${cob("Roubo, furto e perda total", "Cobertura para o seu patrimônio", ["Indenização integral pela Tabela FIPE até o limite contratado.", "100% de indenização para Uber, táxi e entregas.", "70% de indenização para PCD, modificados, rebaixados ou de leilão."])}
-  <div class="legal">${legal}</div>
 </section>
 <section class="pg">
   <div class="top"><b>${EXEC.titulo} <span>| Executivo Loovi</span></b><i>Sua proposta</i></div>
