@@ -112,7 +112,16 @@ async function robo(link, d) {
     const page = await browser.newPage();
     page.setDefaultTimeout(15000);
     // abrir o link do vendedor grava os cookies que deixam a cotação no nome do Jota
-    await page.goto(link, { waitUntil: "domcontentloaded" });
+    await page.goto(link, { waitUntil: "networkidle2" });
+    // só segue quando o site gravou o vendedor e o código da adesão (senão a Loovi usa a ativação padrão)
+    let vend = null;
+    for (let t = 0; t < 30 && !vend; t++) {
+      const ck = await page.cookies();
+      const s = ck.find((c) => c.name === "loovi-seller-id"), a = ck.find((c) => c.name === "loovi-adesao-codigo");
+      if (s && a) vend = { vendedor: s.value, adesao: a.value };
+      else await new Promise((r) => setTimeout(r, 500));
+    }
+    if (!vend) return { ok: false, erro: "o link não gravou o código do vendedor/adesão", etapas };
     const u = new URL(link);
     await page.goto(`${u.origin}/cotacao/seus-dados${u.search}`, { waitUntil: "networkidle2" });
     for (let passo = 0; passo < 8; passo++) {
@@ -123,7 +132,7 @@ async function robo(link, d) {
         const fim = await estado(page);
         const ck = (await page.cookies()).filter((c) => /proposta|adesao|seller/i.test(c.name)).map((c) => c.name);
         etapas.push({ ...fim, campos: undefined });
-        return { ok: true, proposta_url: fim.url, texto: fim.texto, cookies: ck, etapas };
+        return { ok: true, proposta_url: fim.url, texto: fim.texto, cookies: ck, vendedor: vend, etapas };
       }
       if (/veiculo-nao-aceito|\/erro/.test(st.url)) return { ok: false, erro: /veiculo-nao-aceito/.test(st.url) ? "veículo não aceito" : "a Loovi mostrou erro", texto: st.texto, etapas: [...etapas, st] };
       const preenchidos = await preencher(page, d);
