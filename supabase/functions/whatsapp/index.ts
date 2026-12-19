@@ -322,6 +322,46 @@ async function modeloEnviar(b: any) {
   return { ok: true, contato_id: ct?.id || null };
 }
 
+// Envio automático do modelo "Depois da pesquisa" (chave em Ari > Ajustes), só no horário de atendimento do Jota
+const HOR_PADRAO = [{ a: false, i: "08:00", f: "14:00" }, ...Array(5).fill({ a: true, i: "08:00", f: "19:00" }), { a: true, i: "08:00", f: "14:00" }];
+function abertoAgora(horariosRaw: any, folgasRaw: any) {
+  const hor = Array.isArray(horariosRaw) && horariosRaw.length === 7 ? horariosRaw : HOR_PADRAO;
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date()).map((x) => [x.type, x.value]));
+  const iso = `${p.year}-${p.month}-${p.day}`;
+  if ((Array.isArray(folgasRaw) ? folgasRaw : []).some((x: any) => String(x.data) === iso)) return false;
+  const h = hor[new Date(Date.UTC(+p.year, +p.month - 1, +p.day)).getUTCDay()];
+  const min = +p.hour * 60 + +p.minute, m = (t: string) => { const [a, b] = String(t || "0:0").split(":"); return +a * 60 + (+b || 0); };
+  return !!h?.a && min >= m(h.i) && min < m(h.f);
+}
+async function notaCrm(id: string, txt: string, extra: Record<string, unknown> = {}) {
+  const { data: c } = await srv.from("crm").select("notas").eq("id", id).single();
+  const notas = [...(Array.isArray(c?.notas) ? c.notas : []), { quando: hojeBR(), txt }];
+  await srv.from("crm").update({ notas, ...extra }).eq("id", id);
+}
+async function autoPesquisa() {
+  if (!conectado()) return { enviados: 0 };
+  const { data: aj } = await srv.from("ari_ajustes").select("auto_pesquisa, horarios, folgas").eq("id", 1).single();
+  if (!aj?.auto_pesquisa) return { enviados: 0, motivo: "desligado" };
+  if (!abertoAgora(aj.horarios, aj.folgas)) return { enviados: 0, motivo: "fora do horário de atendimento" };
+  const { data: pend } = await srv.rpc("auto_pesquisa_pendentes", { p_limite: 10 });
+  let enviados = 0;
+  for (const p of (pend || []) as any[]) {
+    const agora = new Date().toISOString();
+    const [c] = await crmComPesquisa([p.crm_id]);
+    const primeiro = String(p.nome || c?.nome || "").trim().split(/\s+/)[0] || "";
+    if (!c?.whats || !primeiro) { await notaCrm(p.crm_id, "Envio automático depois da pesquisa não feito: falta nome ou WhatsApp.", { auto_pesquisa_em: agora }); continue; }
+    // já está conversando com o Ari (ou com o Jota pelo número do Ari): não manda
+    const { data: ja } = await srv.from("ari_contatos").select("id, ultima_msg_em").eq("whats", c.whats).eq("simulado", false).maybeSingle();
+    if (ja?.ultima_msg_em && Date.now() - new Date(ja.ultima_msg_em).getTime() < 30 * 86400e3) { await notaCrm(p.crm_id, "Envio automático depois da pesquisa não feito: a pessoa já conversa pelo WhatsApp do Ari.", { auto_pesquisa_em: agora }); continue; }
+    const r: any = await modeloEnviar({ modelo: "pos_pesquisa", vars: [primeiro], crm_id: p.crm_id });
+    if (r.erro && /aprovou|template/i.test(r.erro)) break; // modelo ainda não aprovado: tenta de novo na próxima rodada
+    if (r.erro) await notaCrm(p.crm_id, "Envio automático depois da pesquisa falhou: " + String(r.erro).slice(0, 150), { auto_pesquisa_em: agora });
+    else { await srv.from("crm").update({ auto_pesquisa_em: agora }).eq("id", p.crm_id); enviados++; }
+    await dorme(3000);
+  }
+  return { enviados };
+}
+
 // lead pode receber? perdido, sem "não contatar", com autorização e respeitando 30 dias
 function rmkElegivel(c: any) {
   if (!c || c.status !== "perdido" || c.nao_contatar || c.excluido || !c.whats) return "não está mais como perdido, pediu para não ser contatado ou está sem WhatsApp";
@@ -468,7 +508,8 @@ Deno.serve(async (req) => {
   if (req.headers.get("x-segredo")) {
     const { data: seg } = await srv.rpc("segredos_push");
     if (!seg?.notif_segredo || req.headers.get("x-segredo") !== seg.notif_segredo) return new Response("proibido", { status: 403 });
-    return json(await processarFila());
+    const ap = await autoPesquisa();
+    return json({ ...(await processarFila()), auto_pesquisa: ap });
   }
 
   // painel: enviar como Jota
