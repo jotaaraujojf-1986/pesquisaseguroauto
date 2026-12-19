@@ -107,12 +107,12 @@ function semApresentacao(t: string) {
   return p.length > 1 && /assistente virtual/i.test(p[0]) ? p.slice(1).join("\n\n").trim() : t.trim();
 }
 
-// na primeira resposta da conversa, a apresentação com o aviso de dados (LGPD) é obrigatória
-const APRESENTACAO = "Oi! Aqui é Ari, assistente virtual do Jota Araújo, Executivo Loovi. Eu adianto seu atendimento e o Jota continua pessoalmente. Seus dados são usados só para a cotação e, se quiser que eu apague, é só escrever APAGAR.";
+// na primeira resposta da conversa, o Ari precisa se apresentar como assistente virtual
+// (o aviso de dados e do APAGAR vem quando ele pede CPF e endereço)
+const APRESENTACAO = "Oi! Aqui é Ari, assistente virtual do Jota Araújo, Executivo Loovi.";
 function garantirApresentacao(r: any, conversa: { role: string }[]) {
-  if (!r?.texto || conversa.some((m) => m.role === "assistant") || /APAGAR/.test(r.texto)) return;
-  const p = r.texto.split(/\n\s*\n/);
-  r.texto = (p.length > 1 && /assistente virtual/i.test(p[0]) ? [APRESENTACAO, ...p.slice(1)] : [APRESENTACAO, r.texto]).join("\n\n");
+  if (!r?.texto || conversa.some((m) => m.role === "assistant") || /assistente virtual/i.test(r.texto)) return;
+  r.texto = [APRESENTACAO, r.texto].join("\n\n");
 }
 
 // resposta do Sonnet vira sugestão para o Jota aprovar (não vale até ele aprovar)
@@ -145,6 +145,45 @@ async function gerarAuto(chave: string, conversa: { role: string; content: strin
   return s;
 }
 
+
+// Horário de atendimento por dia da semana (0 = domingo) e dias de folga, editáveis nos Ajustes.
+const DIAS = ["domingo", "segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado"];
+const HOR_PADRAO = [{ a: false, i: "08:00", f: "14:00" }, ...Array(5).fill({ a: true, i: "08:00", f: "19:00" }), { a: true, i: "08:00", f: "14:00" }];
+const hTxt = (h: string) => { const [hh, mm] = String(h || "0:0").split(":"); return `${+hh}h${+mm ? mm.padStart(2, "0") : ""}`; };
+const minDe = (h: string) => { const [hh, mm] = String(h || "0:0").split(":"); return +hh * 60 + (+mm || 0); };
+function agenda(horariosRaw: any, folgasRaw: any) {
+  const hor = Array.isArray(horariosRaw) && horariosRaw.length === 7 ? horariosRaw : HOR_PADRAO;
+  const folgas = new Map<string, string>((Array.isArray(folgasRaw) ? folgasRaw : []).map((x: any) => [String(x.data), String(x.desc || "")]));
+  const partes = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date()).map((p) => [p.type, p.value]));
+  const hoje = new Date(Date.UTC(+partes.year, +partes.month - 1, +partes.day));
+  const agoraMin = +partes.hour * 60 + +partes.minute;
+  const dia = (n: number) => { const d = new Date(hoje.getTime() + n * 86400000); return { d, iso: d.toISOString().slice(0, 10), wd: d.getUTCDay() }; };
+  const abre = (n: number) => { const x = dia(n); const h = hor[x.wd]; return h?.a && !folgas.has(x.iso) ? h : null; };
+  const h0 = abre(0);
+  const aberto = !!h0 && agoraMin >= minDe(h0.i) && agoraMin < minDe(h0.f);
+  let proximo = "em instantes";
+  if (!aberto) {
+    if (h0 && agoraMin < minDe(h0.i)) proximo = `hoje, a partir das ${hTxt(h0.i)},`;
+    else for (let n = 1; n <= 21; n++) {
+      const h = abre(n); if (!h) continue;
+      const x = dia(n), dm = `${String(x.d.getUTCDate()).padStart(2, "0")}/${String(x.d.getUTCMonth() + 1).padStart(2, "0")}`;
+      proximo = n === 1 ? `amanhã (${DIAS[x.wd]}), a partir das ${hTxt(h.i)},` : `na ${DIAS[x.wd]} (${dm}), a partir das ${hTxt(h.i)},`;
+      if (x.wd === 0 || x.wd === 6) proximo = proximo.replace(/^na /, "no ");
+      break;
+    }
+  }
+  // resumo legível: agrupa dias seguidos com o mesmo horário (segunda a sábado, depois domingo)
+  const ordem = [1, 2, 3, 4, 5, 6, 0], grupos: { ini: number; fim: number; h: any }[] = [];
+  for (const wd of ordem) {
+    const h = hor[wd], g = grupos[grupos.length - 1], chave = h?.a ? `${h.i}-${h.f}` : "x";
+    if (g && (g.h?.a ? `${g.h.i}-${g.h.f}` : "x") === chave) g.fim = wd; else grupos.push({ ini: wd, fim: wd, h });
+  }
+  const nome = (wd: number) => DIAS[wd].replace("-feira", "");
+  const resumo = grupos.map((g) => `${g.ini === g.fim ? nome(g.ini) : `${nome(g.ini)} a ${nome(g.fim)}`}: ${g.h?.a ? `das ${hTxt(g.h.i)} às ${hTxt(g.h.f)}` : "sem atendimento"}`).join("; ");
+  const prox = [...folgas.entries()].filter(([d]) => d >= dia(0).iso && d <= dia(21).iso).map(([d, t]) => `${d.slice(8, 10)}/${d.slice(5, 7)}${t ? " (" + t + ")" : ""}`);
+  return { aberto, proximo: proximo.replace(/,$/, ""), resumo, folgas: prox };
+}
+
 async function gerar(chave: string, conversa: { role: string; content: string }[], modelo: string, cfg: any, extraSistema = "", podeEscalar = false) {
   const preco = MODELOS[modelo];
   const { data: resp } = await srv.from("ari_respostas").select("pergunta, resposta").eq("ativo", true).order("criado_em", { ascending: false }).limit(80);
@@ -154,7 +193,13 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
   const agora = new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", weekday: "long", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
   const system = [
     { type: "text", text: (cfg.instrucoes || "") + aprovadas, cache_control: { type: "ephemeral" } },
-    { type: "text", text: `Horário de atendimento do Jota: ${cfg.hora_ini ?? 8}h às ${cfg.hora_fim ?? 19}h.\nHORA ATUAL (Brasília): ${agora}.` + (cfg.msg_fora ? `\nFora do horário, avise o próximo passo com esta mensagem (pode adaptar o tom): ${cfg.msg_fora}` : "") + extraSistema },
+    { type: "text", text: (() => {
+      const ag = agenda(cfg.horarios, cfg.folgas);
+      return `HORÁRIO DE ATENDIMENTO DO JOTA: ${ag.resumo}.` + (ag.folgas.length ? `\nDias sem atendimento: ${ag.folgas.join(", ")}.` : "") +
+        `\nHORA ATUAL (Brasília): ${agora}.\nSITUAÇÃO AGORA: ${ag.aberto ? "o Jota está em horário de atendimento" : "o Jota está fora do horário de atendimento"}.` +
+        `\nPRÓXIMO ATENDIMENTO DO JOTA: ${ag.proximo}. Ao dizer quando o Jota vai chamar o cliente, use exatamente esse dia e horário; nunca calcule o dia por conta própria.` +
+        (!ag.aberto && cfg.msg_fora ? `\nFora do horário, avise o próximo passo com esta mensagem (pode adaptar o tom): ${String(cfg.msg_fora).replace(/\{proximo\}/g, ag.proximo)}` : "");
+    })() + extraSistema },
   ];
   const msgs: any[] = conversa.map((m) => ({ role: m.role, content: m.content }));
   const eventos: any[] = [], efeitos: any[] = [];
@@ -273,10 +318,10 @@ Deno.serve(async (req) => {
   try { corpo = await req.json(); } catch { return json({ erro: "Envio inválido." }, 400); }
 
   const [{ data: aj }, { data: cf }] = await Promise.all([
-    srv.from("ari_ajustes").select("instrucoes, modelo, hora_ini, hora_fim, msg_fora, ligado, digitando_s").eq("id", 1).single(),
+    srv.from("ari_ajustes").select("instrucoes, modelo, horarios, folgas, msg_fora, ligado, digitando_s").eq("id", 1).single(),
     srv.from("config").select("loovi_link").eq("id", 1).single(),
   ]);
-  const cfg = { instrucoes: aj?.instrucoes, hora_ini: aj?.hora_ini, hora_fim: aj?.hora_fim, msg_fora: aj?.msg_fora, loovi_link: cf?.loovi_link };
+  const cfg = { instrucoes: aj?.instrucoes, horarios: aj?.horarios, folgas: aj?.folgas, msg_fora: aj?.msg_fora, loovi_link: cf?.loovi_link };
   if (!cfg.instrucoes) return json({ erro: "As instruções do Ari estão vazias. Preencha em Ajustes." }, 400);
   const valido = (m: string) => m === "auto" || !!MODELOS[m];
   const modelo = valido(corpo.modelo) ? corpo.modelo : (valido(aj?.modelo) ? aj!.modelo : "auto");
