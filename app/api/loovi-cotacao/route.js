@@ -57,6 +57,37 @@ async function preencher(page, d) {
   return n;
 }
 
+// listas de escolha (ex.: "Uso do veículo"): abre a lista e escolhe a opção pelo texto
+async function escolher(page, d) {
+  const uso = /aplicativo|uber|99|t[aá]xi|entrega|profission|motorista/i.test(d.uso || "") ? /profissional/i : /particular/i;
+  const gatilhos = await page.$$("button[role=combobox], [role=combobox]");
+  let n = 0;
+  for (const g of gatilhos) {
+    const info = await g.evaluate((e) => ({ txt: (e.innerText || "").trim(), rot: e.getAttribute("aria-label") || "", vis: e.getBoundingClientRect().width > 0 }));
+    if (!info.vis) continue;
+    if (!/uso/i.test(info.txt + " " + info.rot)) continue;
+    if (/particular|profissional/i.test(info.txt)) continue; // já escolhido
+    await g.click();
+    await new Promise((r) => setTimeout(r, 500));
+    const opcoes = await page.$$("[role=option]");
+    for (const o of opcoes) {
+      const t = await o.evaluate((e) => e.innerText || "");
+      if (uso.test(t)) { await o.click(); n++; break; }
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  // reserva: lista nativa escondida
+  if (!n) n += await page.evaluate((padrao) => {
+    let k = 0;
+    for (const sel of document.querySelectorAll("select")) {
+      const op = [...sel.options].find((o) => new RegExp(padrao, "i").test(o.text));
+      if (op && sel.value !== op.value) { sel.value = op.value; sel.dispatchEvent(new Event("change", { bubbles: true })); k++; }
+    }
+    return k;
+  }, uso.source);
+  return n;
+}
+
 // espera até 12 s o botão de continuar ficar ativo (o site consulta a placa/CEP antes de liberar)
 async function avancar(page) {
   for (let t = 0; t < 24; t++) {
@@ -96,7 +127,9 @@ async function robo(link, d) {
       }
       if (/veiculo-nao-aceito|\/erro/.test(st.url)) return { ok: false, erro: /veiculo-nao-aceito/.test(st.url) ? "veículo não aceito" : "a Loovi mostrou erro", texto: st.texto, etapas: [...etapas, st] };
       const preenchidos = await preencher(page, d);
-      etapas.push({ ...st, preenchidos });
+      await new Promise((r) => setTimeout(r, 2500)); // o site consulta placa/CEP e mostra mais perguntas
+      const escolhidos = await escolher(page, d);
+      etapas.push({ ...st, preenchidos, escolhidos });
       const antes = page.url();
       await new Promise((r) => setTimeout(r, 600));
       if (!(await avancar(page))) {
