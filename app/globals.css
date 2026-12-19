@@ -973,3 +973,16 @@ body.ar-fit .ar-vazia{min-height:0;overflow:hidden}
 
 .ar-img{display:block;max-width:100%;max-height:340px;border-radius:10px;margin:6px 0}
 .ar-audio{display:block;width:100%;max-width:280px;margin:6px 0}
+
+/* Ajustes do Ari em seções recolhíveis */
+.ar-sec{padding-top:12px;padding-bottom:12px}
+.ar-sec summary{display:flex;align-items:center;gap:10px;cursor:pointer;list-style:none;min-height:32px}
+.ar-sec summary::-webkit-details-marker{display:none}
+.ar-sec summary h3{margin:0;flex:1;min-width:0}
+.ar-sec summary .badge{flex:none}
+.ar-sec-res{flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ar-sec-seta{flex:none;width:9px;height:9px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(45deg);margin:0 4px 4px 2px;transition:transform .15s}
+.ar-sec[open] .ar-sec-seta{transform:rotate(-135deg);margin-bottom:-2px}
+.ar-sec-c{margin-top:10px}
+.ar-ajform{margin:0}
+.ar-ajform > .btn.full{margin:2px 0 14px}
