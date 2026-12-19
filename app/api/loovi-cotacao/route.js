@@ -129,7 +129,8 @@ async function robo(link, d) {
       const preenchidos = await preencher(page, d);
       await new Promise((r) => setTimeout(r, 2500)); // o site consulta placa/CEP e mostra mais perguntas
       const escolhidos = await escolher(page, d);
-      etapas.push({ ...st, preenchidos, escolhidos });
+      const segunda = await preencher(page, d); // campos que apareceram depois (ex.: número após o CEP)
+      etapas.push({ ...st, preenchidos: preenchidos + segunda, escolhidos });
       const antes = page.url();
       await new Promise((r) => setTimeout(r, 600));
       if (!(await avancar(page))) {
