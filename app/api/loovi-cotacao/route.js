@@ -1,0 +1,120 @@
+// Robô de cotação: abre o link de vendas do Jota na Loovi, preenche as etapas com os dados
+// que o Ari coletou e devolve o link e o texto da proposta.
+// Chamado pelo Supabase com { id, segredo }. Os dados ficam na tabela loovi_cotacoes e são apagados depois do uso.
+import chromium from "@sparticuz/chromium";
+import puppeteer from "puppeteer-core";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+const URL_SB = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+const rpc = async (fn, args) => {
+  const r = await fetch(`${URL_SB}/rest/v1/rpc/${fn}`, {
+    method: "POST", headers: { apikey: KEY, Authorization: `Bearer ${KEY}`, "Content-Type": "application/json" }, body: JSON.stringify(args),
+  });
+  return r.json().catch(() => null);
+};
+
+// campos conhecidos: pedaço do rótulo/placeholder -> chave nos dados do Ari
+const CAMPOS = [
+  [/nome/i, "nome_completo"], [/e-?mail/i, "email"], [/telefone|celular|whats/i, "telefone"], [/cpf/i, "cpf"],
+  [/placa/i, "placa"], [/cep/i, "cep"], [/n[uú]mero|^n[º°]/i, "numero"], [/complemento/i, "complemento"],
+];
+const BOTAO = /avan[cç]ar|continuar|pr[oó]xim|cotar|ver (o )?pre[cç]o|ver proposta|confirmar|calcular/i;
+
+async function estado(page) {
+  return page.evaluate(() => {
+    const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    const rot = (e) => [e.placeholder, e.getAttribute("aria-label"), e.name, e.id && document.querySelector(`label[for="${e.id}"]`)?.innerText, e.closest("label")?.innerText].filter(Boolean).join(" | ");
+    return {
+      url: location.href,
+      texto: document.body.innerText.slice(0, 4000),
+      campos: [...document.querySelectorAll("input, select, textarea")].filter(vis).map((e) => ({ tipo: e.type || e.tagName.toLowerCase(), rotulo: rot(e), vazio: !e.value })),
+      botoes: [...document.querySelectorAll("button, a[role=button]")].filter(vis).map((b) => (b.innerText || "").trim()).filter(Boolean).slice(0, 20),
+    };
+  });
+}
+
+async function preencher(page, d) {
+  const handles = await page.$$("input:not([type=hidden]):not([type=checkbox]):not([type=radio]), textarea");
+  let n = 0;
+  for (const h of handles) {
+    const info = await h.evaluate((e) => {
+      const r = e.getBoundingClientRect();
+      const rot = [e.placeholder, e.getAttribute("aria-label"), e.name, e.id && document.querySelector(`label[for="${e.id}"]`)?.innerText, e.closest("label")?.innerText].filter(Boolean).join(" ");
+      return { vis: r.width > 0 && r.height > 0, rot, valor: e.value, off: e.disabled || e.readOnly };
+    });
+    if (!info.vis || info.off || info.valor) continue;
+    const campo = CAMPOS.find(([re]) => re.test(info.rot));
+    const v = campo && d[campo[1]];
+    if (!v) continue;
+    await h.click({ clickCount: 3 });
+    await h.type(String(v), { delay: 25 });
+    n++;
+  }
+  return n;
+}
+
+async function avancar(page) {
+  const bts = await page.$$("button, a[role=button]");
+  for (const b of bts) {
+    const ok = await b.evaluate((e, re) => {
+      const r = e.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && !e.disabled && new RegExp(re, "i").test(e.innerText || "");
+    }, BOTAO.source);
+    if (ok) { await b.click(); return true; }
+  }
+  return false;
+}
+
+async function robo(link, d) {
+  const etapas = [];
+  let browser;
+  try {
+    browser = await puppeteer.launch({ args: chromium.args, executablePath: await chromium.executablePath(), headless: true, defaultViewport: { width: 412, height: 900 } });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(15000);
+    // abrir o link do vendedor grava os cookies que deixam a cotação no nome do Jota
+    await page.goto(link, { waitUntil: "domcontentloaded" });
+    const u = new URL(link);
+    await page.goto(`${u.origin}/cotacao/seus-dados${u.search}`, { waitUntil: "networkidle2" });
+    for (let passo = 0; passo < 8; passo++) {
+      await new Promise((r) => setTimeout(r, 1200));
+      const st = await estado(page);
+      if (/\/proposta/.test(st.url) && !/demo/.test(st.url)) {
+        await new Promise((r) => setTimeout(r, 2500)); // espera os valores carregarem
+        const fim = await estado(page);
+        const ck = (await page.cookies()).filter((c) => /proposta|adesao|seller/i.test(c.name)).map((c) => c.name);
+        etapas.push({ ...fim, campos: undefined });
+        return { ok: true, proposta_url: fim.url, texto: fim.texto, cookies: ck, etapas };
+      }
+      if (/veiculo-nao-aceito|\/erro/.test(st.url)) return { ok: false, erro: /veiculo-nao-aceito/.test(st.url) ? "veículo não aceito" : "a Loovi mostrou erro", texto: st.texto, etapas: [...etapas, st] };
+      const preenchidos = await preencher(page, d);
+      etapas.push({ ...st, preenchidos });
+      const antes = page.url();
+      await new Promise((r) => setTimeout(r, 600));
+      if (!(await avancar(page))) return { ok: false, erro: "não achei o botão para continuar", etapas };
+      await page.waitForFunction((a) => location.href !== a, { timeout: 12000 }, antes).catch(() => {});
+    }
+    return { ok: false, erro: "não chegou na proposta", etapas };
+  } catch (e) {
+    return { ok: false, erro: String(e?.message || e).slice(0, 300), etapas };
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+  }
+}
+
+export async function POST(req) {
+  const { id, segredo } = await req.json().catch(() => ({}));
+  if (!id || !segredo) return Response.json({ erro: "pedido inválido" }, { status: 400 });
+  const job = await rpc("loovi_cotacao_pegar", { p_segredo: segredo, p_id: id });
+  if (!job || !job.entrada || !job.link) return Response.json({ erro: "proibido" }, { status: 403 });
+  const d = { ...job.entrada };
+  if (d.telefone) d.telefone = String(d.telefone).replace(/\D/g, "").replace(/^55(?=\d{10,11}$)/, "");
+  for (const k of ["cpf", "cep"]) if (d[k]) d[k] = String(d[k]).replace(/\D/g, "");
+  const r = await robo(job.link, d);
+  await rpc("loovi_cotacao_salvar", { p_segredo: segredo, p_id: id, p_res: r });
+  return Response.json({ ok: r.ok, erro: r.erro || null });
+}

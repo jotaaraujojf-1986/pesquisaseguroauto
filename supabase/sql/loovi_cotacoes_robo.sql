@@ -1,0 +1,3 @@
+-- Robô de cotação Loovi (rota /api/loovi-cotacao no Vercel). Aplicado em 19/12/2026.
+-- Tabela public.loovi_cotacoes (fila, entrada apagada após o uso, proposta_url, resultado) com leitura só para administrador.
+-- Funções public.loovi_cotacao_pegar(p_segredo, p_id) e public.loovi_cotacao_salvar(p_segredo, p_id, p_res): exigem a senha interna (vault notif_segredo).
