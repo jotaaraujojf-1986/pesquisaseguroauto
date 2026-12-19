@@ -151,7 +151,7 @@ function garantirApresentacao(r: any, conversa: { role: string }[]) {
 
 // resposta do Sonnet vira sugestão para o Jota aprovar (não vale até ele aprovar)
 async function sugerir(r: any, pergunta: string, contato: string | null, origem: string, quem: string) {
-  if (!r?.sonnetAuto || !r.texto || (r.efeitos || []).some((e: any) => e.tipo === "pergunta")) return;
+  if (!r?.sonnetAuto || !r.texto || pergunta.includes("[[anexo:") || (r.efeitos || []).some((e: any) => e.tipo === "pergunta")) return;
   await srv.rpc("ari_sugerir", { p_pergunta: pergunta, p_resposta: semApresentacao(r.texto), p_contato: contato, p_origem: origem, p_quem: quem });
 }
 
