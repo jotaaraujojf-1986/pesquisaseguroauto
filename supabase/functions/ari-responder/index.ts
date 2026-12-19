@@ -354,9 +354,9 @@ Deno.serve(async (req) => {
 
   const [{ data: aj }, { data: cf }] = await Promise.all([
     srv.from("ari_ajustes").select("instrucoes, modelo, horarios, folgas, msg_fora, ligado, digitando_s").eq("id", 1).single(),
-    srv.from("config").select("loovi_link").eq("id", 1).single(),
+    srv.from("config").select("loovi_link, loovi_link_meta").eq("id", 1).single(),
   ]);
-  const cfg: any = { instrucoes: aj?.instrucoes, horarios: aj?.horarios, folgas: aj?.folgas, msg_fora: aj?.msg_fora, loovi_link: cf?.loovi_link };
+  const cfg: any = { instrucoes: aj?.instrucoes, horarios: aj?.horarios, folgas: aj?.folgas, msg_fora: aj?.msg_fora, loovi_link: cf?.loovi_link_meta || cf?.loovi_link }; // o Ari usa o link das campanhas da Meta
   if (!cfg.instrucoes) return json({ erro: "As instruções do Ari estão vazias. Preencha em Ajustes." }, 400);
   const valido = (m: string) => m === "auto" || !!MODELOS[m];
   const modelo = valido(corpo.modelo) ? corpo.modelo : (valido(aj?.modelo) ? aj!.modelo : "auto");
