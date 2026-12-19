@@ -23,11 +23,52 @@ const FERRAMENTAS = [
   { name: "consultar_veiculo", description: "Verifica se a marca/modelo aparece na lista de Veículos Restritos ou na Tabela de Veículos Diferenciados.", input_schema: { type: "object", properties: { marca: { type: "string" }, modelo: { type: "string" } }, required: ["marca", "modelo"] } },
   { name: "enviar_link_cotacao", description: "Devolve o link oficial de cotação do Jota.", input_schema: { type: "object", properties: {} } },
   { name: "passar_para_jota", description: "Passa o lead para o Jota. Preencha resumo com a intenção, a dúvida exata e o que já foi respondido.", input_schema: { type: "object", properties: { nome: { type: "string" }, resumo: { type: "string" }, observacoes: { type: "string" }, temperatura: { type: "string", enum: ["quente", "morno", "frio"] } }, required: ["resumo"] } },
-  { name: "anotar_dados", description: "Anota os dados que o cliente informou (só os que ele disse). Chame sempre que surgir um dado novo.", input_schema: { type: "object", properties: { nome: { type: "string", description: "como o cliente se chama" }, nome_completo: { type: "string" }, veiculo: { type: "string", description: "marca, modelo e ano" }, placa: { type: "string" }, uso: { type: "string", description: "particular, aplicativo, táxi, trabalho..." }, seguro_atual: { type: "string", description: "se tem seguro hoje e quando vence" }, cidade: { type: "string" }, uf: { type: "string" }, cpf: { type: "string" }, email: { type: "string" }, cep: { type: "string" }, endereco: { type: "string" }, temperatura: { type: "string", enum: ["quente", "morno", "frio"] } } } },
+  { name: "anotar_dados", description: "Anota os dados que o cliente informou (só os que ele disse). Chame sempre que surgir um dado novo.", input_schema: { type: "object", properties: { nome: { type: "string", description: "como o cliente se chama" }, nome_completo: { type: "string" }, veiculo: { type: "string", description: "marca, modelo e ano" }, placa: { type: "string" }, uso: { type: "string", description: "particular, aplicativo, táxi, trabalho..." }, seguro_atual: { type: "string", description: "se tem seguro hoje e quando vence" }, cidade: { type: "string" }, uf: { type: "string" }, cpf: { type: "string" }, email: { type: "string" }, cep: { type: "string" }, numero: { type: "string", description: "número da casa/prédio" }, endereco: { type: "string" }, temperatura: { type: "string", enum: ["quente", "morno", "frio"] } } } },
   { name: "registrar_pergunta", description: "Registra uma dúvida de produto que você não conseguiu responder com segurança, para o Jota responder e ensinar.", input_schema: { type: "object", properties: { pergunta: { type: "string", description: "a pergunta exata do cliente" } }, required: ["pergunta"] } },
   { name: "avisar_jota", description: "Avisa o Jota (notificação) sem passar a conversa, quando um lead quente tirou uma dúvida que você respondeu.", input_schema: { type: "object", properties: { motivo: { type: "string" }, resumo: { type: "string" } }, required: ["resumo"] } },
   { name: "apagar_dados", description: "Apaga os dados do cliente após ele confirmar com APAGAR.", input_schema: { type: "object", properties: {} } },
 ];
+
+// Cotação automática (robô no link de vendas + PDF). Só ficam disponíveis com a chave ligada ou em conversa simulada.
+const FERR_PROPOSTA = [
+  { name: "gerar_proposta", description: "Gera a cotação na Loovi e envia ao cliente a proposta em PDF com as coberturas que ele escolheu. Use só quando já tiver nome completo, e-mail, CPF, placa, uso, CEP e número, e o cliente tiver escolhido as coberturas.", input_schema: { type: "object", properties: { colisao: { type: "boolean", description: "incluir Colisão completa + Terceiros + APP" }, vidros: { type: "boolean", description: "incluir Vidros completos" } }, required: ["colisao", "vidros"] } },
+  { name: "enviar_link_proposta", description: "Quando o cliente disser que quer contratar/fechar: envia o link oficial da proposta (gerado pelo Jota). Se ainda não existir, avisa o Jota.", input_schema: { type: "object", properties: {} } },
+];
+const REGRAS_PROPOSTA = `
+
+COTAÇÃO E PROPOSTA EM PDF
+O plano é montado com o cliente, a partir de uma proteção base e adicionais:
+- Proteção base (sempre incluída): roubo, furto e perda total (indenização pela Tabela FIPE); assistência 24h (reboque de até 400 km, pane, bateria, pneu, chaveiro e falta de combustível); carro reserva por até 7 dias, conforme a cobertura contratada (não vale para pane nem para simples ida à oficina).
+- Adicional Colisão completa + Terceiros + APP: batidas e fenômenos naturais pela Tabela FIPE; até R$ 100 mil para danos a terceiros; R$ 10 mil por morte ou invalidez de passageiros + até R$ 3 mil de despesas hospitalares. Franquia de 5% (veículos leves nacionais), 8% (uso profissional e camionetas) ou 10% (importados).
+- Adicional Vidros completos: para-brisa, vidros laterais e traseiro, retrovisores, lanternas e faróis.
+O cliente pode escolher a base sozinha ou com qualquer adicional (inclusive base + vidros, sem colisão). Nomes: Básico (só a base), Melhor custo-benefício (base + colisão), Completo (base + colisão + vidros).
+Como conduzir:
+1. Explique as coberturas em linguagem simples e pergunte o que o cliente quer proteger. Se ele não souber, recomende o Melhor custo-benefício.
+2. Para a proposta você precisa de: nome completo, e-mail, CPF, placa, uso (particular ou profissional), CEP e número. Peça só o que faltar (o telefone é o do WhatsApp). Anote tudo com anotar_dados.
+3. Com os dados e as coberturas escolhidas, chame gerar_proposta e diga, em uma frase, que está montando a proposta em PDF e que ela chega aqui em instantes. Nunca informe valores por conta própria: eles vêm no PDF. Depois do envio, os valores aparecem no histórico e você pode usá-los para tirar dúvidas.
+4. Se o cliente quiser outra combinação de coberturas, gere uma nova proposta.
+5. Nesse fluxo, não envie o link de cotação para o cliente preencher.
+6. Quando o cliente disser que quer contratar, chame enviar_link_proposta. Se ele pedir para falar com o Jota a qualquer momento, passe a conversa (passar_para_jota).
+7. Não ofereça descontos nem cupons.`;
+
+async function prepararProposta(cfg: any, e: any) {
+  const ct = cfg.contato;
+  const { data: k } = await srv.from("ari_cotacao").select("*").eq("contato_id", ct.id).maybeSingle();
+  const cpf = k?.cpf_final ? (await srv.rpc("ari_cpf_servico", { p_contato: ct.id })).data : null;
+  const numero = k?.numero || (String(k?.endereco || "").match(/(?:n[uú]mero|n[º°o]\.?)\s*(\d{1,6})|,\s*(\d{1,6})\b/i) || []).slice(1).find(Boolean) || "";
+  const d: any = { nome_completo: k?.nome_completo, email: k?.email, cpf, placa: k?.placa, uso: k?.uso, cep: k?.cep, numero, telefone: ct.whats || (ct.simulado ? "32900000000" : null) };
+  const rot: Record<string, string> = { nome_completo: "nome completo", email: "e-mail", cpf: "CPF", placa: "placa", uso: "uso do carro (particular ou profissional)", cep: "CEP", numero: "número da casa", telefone: "telefone" };
+  const faltam = Object.keys(rot).filter((x) => !d[x]);
+  if (faltam.length) return { ok: false, texto: "Ainda faltam estes dados para a proposta: " + faltam.map((x) => rot[x]).join(", ") + ". Peça ao cliente e anote com anotar_dados antes de chamar gerar_proposta de novo." };
+  const { data: anda } = await srv.from("loovi_cotacoes").select("id").eq("contato_id", ct.id).in("status", ["fila", "rodando"]).gte("criado_em", new Date(Date.now() - 5 * 60e3).toISOString()).limit(1);
+  if (anda?.length) return { ok: false, texto: "A proposta já está sendo preparada. Diga ao cliente que ela chega em instantes." };
+  const escolha = { colisao: !!e.colisao, vidros: !!e.vidros };
+  const { data: q, error } = await srv.from("loovi_cotacoes").insert({ contato_id: ct.id, escolha, entrada: { ...d, ...escolha, nome: ct.nome || "", veiculo: k?.veiculo || "", simular: !!ct.simulado } }).select("id").single();
+  if (error || !q) return { ok: false, texto: "Não foi possível pedir a proposta agora. Diga que o Jota vai enviar em instantes e passe a conversa para ele." };
+  await srv.rpc("loovi_proposta_disparar", { p_id: q.id });
+  const plano = escolha.colisao && escolha.vidros ? "Completo" : escolha.colisao ? "Melhor custo-benefício" : escolha.vidros ? "Básico + vidros" : "Básico";
+  return { ok: true, plano, texto: `Proposta (${plano}) sendo preparada. Diga ao cliente, em uma frase, que você está montando a proposta em PDF com as coberturas escolhidas e que ela chega aqui em instantes. Não informe valores.` };
+}
 
 // Modo automático: o Haiku responde primeiro e chama esta ferramenta quando o caso é difícil;
 // aí a mesma vez é refeita pelo Sonnet. A mensagem seguinte começa de novo pelo Haiku.
@@ -227,7 +268,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
     : "";
   const agora = new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", weekday: "long", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
   const system = [
-    { type: "text", text: (cfg.instrucoes || "") + aprovadas, cache_control: { type: "ephemeral" } },
+    { type: "text", text: (cfg.instrucoes || "") + aprovadas + (cfg.proposta ? REGRAS_PROPOSTA : ""), cache_control: { type: "ephemeral" } },
     { type: "text", text: (() => {
       const ag = agenda(cfg.horarios, cfg.folgas);
       return `HORÁRIO DE ATENDIMENTO DO JOTA: ${ag.resumo}.` + (ag.folgas.length ? `\nDias sem atendimento: ${ag.folgas.join(", ")}.` : "") +
@@ -239,7 +280,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
   const msgs: any[] = conversa.map((m) => ({ role: m.role, content: m.role === "user" ? comAnexos(m.content, cfg.anexos) : m.content }));
   const eventos: any[] = [], efeitos: any[] = [];
   const uso = { entrada: 0, cache: 0, cacheGrava: 0, saida: 0 };
-  let linkEnviado = false, final = "", buscas = 0, cortada = true;
+  let linkEnviado = false, linkProposta: string | null = null, final = "", buscas = 0, cortada = true;
 
   for (let rodada = 0; rodada < 6; rodada++) {
     let r: Response;
@@ -247,7 +288,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
       r = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "x-api-key": chave, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-        body: JSON.stringify({ model: modelo, max_tokens: 2048, system, tools: podeEscalar ? [...FERRAMENTAS, ESCALAR] : FERRAMENTAS, messages: msgs }),
+        body: JSON.stringify({ model: modelo, max_tokens: 2048, system, tools: [...FERRAMENTAS, ...(cfg.proposta ? FERR_PROPOSTA : []), ...(podeEscalar ? [ESCALAR] : [])], messages: msgs }),
       });
     } catch (_) { return { erro: "Não foi possível falar com a IA agora." }; }
     const d = await r.json().catch(() => ({}));
@@ -283,6 +324,22 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
       } else if (u.name === "enviar_link_cotacao") {
         if (cfg.loovi_link) { saida = { link: cfg.loovi_link }; linkEnviado = true; eventos.push({ tipo: "link", texto: "Link de cotação enviado" }); }
         else { saida = "O link de cotação não está configurado. Ofereça que o Jota faça a cotação."; eventos.push({ tipo: "link", texto: "Link de cotação não configurado" }); }
+      } else if (u.name === "gerar_proposta") {
+        if (!cfg.contato) saida = "Na tela de teste a proposta não é gerada. Diga ao cliente que a proposta em PDF chegaria aqui em instantes.";
+        else {
+          const pr: any = await prepararProposta(cfg, e);
+          saida = pr.texto;
+          eventos.push({ tipo: "proposta", texto: pr.ok ? `Pediu a proposta em PDF (${pr.plano})` : "Proposta não pedida: " + pr.texto.slice(0, 120) });
+        }
+      } else if (u.name === "enviar_link_proposta") {
+        const crmId = cfg.contato?.crm_id;
+        const { data: c } = crmId ? await srv.from("crm").select("proposta_link").eq("id", crmId).maybeSingle() : { data: null };
+        if (c?.proposta_link) { saida = { link: c.proposta_link, instrucao: "O link vai numa mensagem separada logo depois da sua. Diga em uma frase que é o link oficial da Loovi para contratar." }; linkProposta = c.proposta_link; eventos.push({ tipo: "link", texto: "Link da proposta enviado" }); }
+        else {
+          saida = "O link oficial ainda não está pronto. Diga ao cliente que o Jota envia o link para contratar em instantes. Continue atendendo (não passe a conversa).";
+          efeitos.push({ tipo: "avisar", motivo: "cliente quer contratar", resumo: "Cliente quer contratar: gere o link da proposta no Escritório Virtual, cole no card do lead e envie." });
+          eventos.push({ tipo: "avisar", texto: "Cliente quer contratar e o link ainda não está no card: Jota avisado" });
+        }
       } else if (u.name === "passar_para_jota") {
         efeitos.push({ tipo: "passar", ...e });
         eventos.push({ tipo: "passar", texto: "Passou o lead para o Jota" + (e.nome ? ": " + e.nome : ""), detalhe: [e.resumo, e.observacoes].filter(Boolean).join("\n") });
@@ -309,7 +366,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
         }
         if (avisos.length) saida = avisos.join(" ");
         efeitos.push({ tipo: "dados", ...e });
-        const rot: Record<string, string> = { nome: "nome", nome_completo: "nome completo", veiculo: "veículo", placa: "placa", uso: "uso", seguro_atual: "seguro atual", cidade: "cidade", uf: "UF", cpf: "CPF", email: "e-mail", cep: "CEP", endereco: "endereço", temperatura: "temperatura" };
+        const rot: Record<string, string> = { nome: "nome", nome_completo: "nome completo", veiculo: "veículo", placa: "placa", uso: "uso", seguro_atual: "seguro atual", cidade: "cidade", uf: "UF", cpf: "CPF", email: "e-mail", cep: "CEP", numero: "número", endereco: "endereço", temperatura: "temperatura" };
         eventos.push({ tipo: "dados", texto: "Anotou: " + Object.keys(e).filter((k) => e[k] && rot[k]).map((k) => rot[k]).join(", ") });
       } else if (u.name === "registrar_pergunta") {
         efeitos.push({ tipo: "pergunta", pergunta: String(e.pergunta || "").slice(0, 500) });
@@ -328,9 +385,10 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
   const botoes = mb ? mb[1].split("|").map((s) => s.trim()).filter(Boolean).slice(0, 3) : [];
   let corpoTxt = final.replace(/^\s*BOT(?:Õ|O)ES:.*$/mi, "");
   if (cfg.loovi_link) corpoTxt = corpoTxt.split(cfg.loovi_link).join("");
+  if (linkProposta) corpoTxt = corpoTxt.split(linkProposta).join("");
   corpoTxt = corpoTxt.trim();
   const custo = (uso.entrada * preco.entrada + uso.cache * preco.cacheLe + uso.cacheGrava * preco.cacheGrava + uso.saida * preco.saida) / 1e6;
-  return { texto: corpoTxt, bruto: final, botoes, link: linkEnviado ? cfg.loovi_link : null, eventos, efeitos, modelo, buscas, cortada, uso: { ...uso, custo_usd: custo } };
+  return { texto: corpoTxt, bruto: final, botoes, link: linkProposta || (linkEnviado ? cfg.loovi_link : null), eventos, efeitos, modelo, buscas, cortada, uso: { ...uso, custo_usd: custo } };
 }
 
 Deno.serve(async (req) => {
@@ -353,7 +411,7 @@ Deno.serve(async (req) => {
   try { corpo = await req.json(); } catch { return json({ erro: "Envio inválido." }, 400); }
 
   const [{ data: aj }, { data: cf }] = await Promise.all([
-    srv.from("ari_ajustes").select("instrucoes, modelo, horarios, folgas, msg_fora, ligado, digitando_s").eq("id", 1).single(),
+    srv.from("ari_ajustes").select("instrucoes, modelo, horarios, folgas, msg_fora, ligado, digitando_s, cotacao_auto").eq("id", 1).single(),
     srv.from("config").select("loovi_link, loovi_link_meta").eq("id", 1).single(),
   ]);
   const cfg: any = { instrucoes: aj?.instrucoes, horarios: aj?.horarios, folgas: aj?.folgas, msg_fora: aj?.msg_fora, loovi_link: cf?.loovi_link_meta || cf?.loovi_link }; // o Ari usa o link das campanhas da Meta
@@ -397,6 +455,9 @@ Deno.serve(async (req) => {
     if (bloco) { marca.set(m, `[[anexo:${anexos.length}]]`); anexos.push(bloco); } else marca.set(m, "");
   }
   cfg.anexos = anexos;
+  // cotação automática: chave ligada (clientes reais) ou conversa simulada (teste antes de ligar)
+  cfg.proposta = !!(aj?.cotacao_auto || ct.simulado);
+  cfg.contato = { id: ct.id, simulado: !!ct.simulado, nome: ct.nome, whats: ct.whats, crm_id: ct.crm_id };
   const lista = crono.filter((m) => m.autor !== "sistema").map((m) => {
     if (m.autor === "cliente") {
       if (m.tipo === "audio") {

@@ -1,0 +1,5 @@
+-- Proposta em PDF pelo Ari (aplicado em 19/12/2026)
+-- ari_ajustes.cotacao_auto (chave, começa desligada); loovi_cotacoes.escolha/valores/pdf_path; crm.proposta_link
+-- bucket privado "propostas" (leitura só administrador)
+-- public.loovi_proposta_disparar(p_id): chama a função whatsapp (acao proposta) em segundo plano
+-- public.ari_cpf_servico(p_contato): CPF completo só para o servidor (service_role)

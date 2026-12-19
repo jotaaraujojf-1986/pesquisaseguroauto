@@ -4,7 +4,8 @@
 //  - POST do painel (administrador logado): { acao: "enviar", contato_id, texto, link? } envia como Jota.
 //    Modelos: { acao: "modelos_status" | "modelos_cadastrar" | "modelo_enviar" (modelo, vars, contato_id | crm_id | entrevista_id) }.
 //    Remarketing: { acao: "rmk_status" | "rmk_enfileirar" (crm_ids) | "rmk_cancelar" | "rmk_pausar" (pausar: bool) }.
-//  - POST do banco (pg_cron, x-segredo = notif_segredo): { acao: "processar_fila" } envia um lote do remarketing.
+//  - POST do banco (pg_cron, x-segredo = notif_segredo): { acao: "processar_fila" } envia um lote do remarketing;
+//    { acao: "proposta", id } chama o robô de cotação, envia o PDF ao cliente e põe o lead no Funil.
 // Segredos: WA_TOKEN, WA_PHONE_ID, WA_APP_SECRET, WA_VERIFY_TOKEN.
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -362,6 +363,70 @@ async function autoPesquisa() {
   return { enviados };
 }
 
+/* ================= Proposta em PDF (robô de cotação no Vercel) ================= */
+const ROBO_URL = "https://jotaaraujo.vercel.app/api/loovi-cotacao";
+const brl = (v: number) => "R$ " + Number(v || 0).toFixed(2).replace(".", ",").replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+async function processarProposta(id: string) {
+  const { data: q } = await srv.from("loovi_cotacoes").select("id, contato_id, status").eq("id", id).maybeSingle();
+  if (!q || q.status !== "fila") return { ok: false, motivo: "já processada" };
+  const { data: ct } = await srv.from("ari_contatos").select("*").eq("id", q.contato_id).maybeSingle();
+  if (!ct) return { ok: false, motivo: "conversa não encontrada" };
+  const { data: seg } = await srv.rpc("segredos_push");
+  let r: any = {};
+  try {
+    const resp = await fetch(ROBO_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, segredo: seg?.notif_segredo }), signal: AbortSignal.timeout(115000) });
+    r = await resp.json().catch(() => ({ erro: `HTTP ${resp.status}` }));
+  } catch (_) { r = { erro: "o robô de cotação não respondeu a tempo" }; }
+  const nome = ct.nome || "Cliente", agora = new Date().toISOString();
+  const gravar = async (linha: Record<string, unknown>) => srv.from("ari_mensagens").insert({ contato_id: ct.id, criado_em: new Date().toISOString(), ...linha });
+  if (!r.ok || !r.pdf) {
+    await srv.from("loovi_cotacoes").update({ status: "erro", erro: String(r.erro || "falha").slice(0, 500), entrada: null, atualizado_em: agora }).eq("id", id);
+    const txt = "Tive um problema para gerar a sua proposta agora. O Jota vai preparar e te enviar em instantes.";
+    if (ct.simulado) await gravar({ direcao: "out", autor: "ari", tipo: "texto", texto: txt, status: "simulada" });
+    else { const env: any = await waEnviar(ct.wa_id, { type: "text", text: { body: txt } }); await gravar({ direcao: "out", autor: "ari", tipo: "texto", texto: txt, status: env.erro ? "erro" : "enviada", wa_msg_id: env.id || null }); }
+    await gravar({ direcao: "int", autor: "sistema", tipo: "outro", texto: "A proposta automática falhou: " + String(r.erro || "erro desconhecido").slice(0, 200) + ". Faça pelo Escritório Virtual.", status: "interna" });
+    await srv.rpc("notificar", { p_tipo: "ari_quente", p_dados: { contato: ct.id, texto: `${nome}: não consegui gerar a proposta. Faça pelo Escritório Virtual.` } });
+    return { ok: false, erro: r.erro };
+  }
+  const bytes = Uint8Array.from(atob(r.pdf), (c) => c.charCodeAt(0));
+  const path = `${ct.id}/${id}.pdf`;
+  await srv.storage.from("propostas").upload(path, bytes, { contentType: "application/pdf", upsert: true });
+  await srv.from("loovi_cotacoes").update({ pdf_path: path }).eq("id", id);
+  const c = r.calculo, v = r.valores, plano = r.plano;
+  const resumo = `Proposta em PDF enviada ao cliente: plano ${plano}, mensalidade ${brl(c.mensal)}, ativação ${brl(v.ativacao)} (cobrada uma vez), primeiro pagamento ${brl(c.primeiro)}. Valores de cada parte: base ${brl(v.base)}, colisão + terceiros + APP ${brl(v.colisao)}, vidros ${brl(v.vidros)}.`;
+  const legenda = "Aqui está a sua proposta, com as coberturas que você escolheu. Se tiver qualquer dúvida, é só me chamar por aqui.";
+  let status = "simulada", waMsg: string | null = null, erroEnv: string | null = null;
+  if (!ct.simulado) {
+    const fd = new FormData();
+    fd.append("messaging_product", "whatsapp"); fd.append("type", "application/pdf");
+    fd.append("file", new Blob([bytes], { type: "application/pdf" }), "Proposta.pdf");
+    const up = await fetch(`${GRAPH}/${env("WA_PHONE_ID")}/media`, { method: "POST", headers: { Authorization: `Bearer ${env("WA_TOKEN")}` }, body: fd });
+    const ud = await up.json().catch(() => ({}));
+    if (!up.ok || !ud?.id) erroEnv = ud?.error?.message || "não foi possível subir o PDF";
+    else {
+      const primeiro = String(nome).trim().split(/\s+/)[0];
+      const env: any = await waEnviar(ct.wa_id, { type: "document", document: { id: ud.id, filename: `Proposta Loovi - ${primeiro}.pdf`, caption: legenda } });
+      if (env.erro) erroEnv = env.erro; else { status = "enviada"; waMsg = env.id; }
+    }
+  }
+  await gravar({ direcao: "out", autor: "ari", tipo: "outro", texto: `${legenda}\n[${resumo}]`, status: erroEnv ? "erro" : status, erro: erroEnv, wa_msg_id: waMsg, extra: { proposta: true, pdf_path: path, cotacao_id: id, valores: v, calculo: c, plano } });
+  await srv.from("ari_contatos").update({ ultima_msg_em: agora, atualizado_em: agora }).eq("id", ct.id);
+  if (ct.simulado) {
+    await gravar({ direcao: "int", autor: "sistema", tipo: "outro", texto: `Proposta gerada (${plano}, ${brl(c.mensal)}/mês). Na conexão real, o PDF iria pelo WhatsApp, o lead entraria no Funil e você receberia um aviso para gerar o link no Escritório Virtual.`, status: "interna" });
+    return { ok: true };
+  }
+  if (erroEnv) {
+    await gravar({ direcao: "int", autor: "sistema", tipo: "outro", texto: "O PDF foi gerado, mas o WhatsApp recusou o envio: " + erroEnv.slice(0, 200), status: "interna" });
+    await srv.rpc("notificar", { p_tipo: "ari_quente", p_dados: { contato: ct.id, texto: `${nome}: o PDF da proposta não foi enviado (${erroEnv.slice(0, 60)}).` } });
+    return { ok: false, erro: erroEnv };
+  }
+  const { data: lid } = await srv.rpc("ari_criar_lead", { p_contato: ct.id, p_resumo: resumo, p_temp: "quente" });
+  if (lid) await notaCrm(String(lid), `Ari enviou a proposta em PDF: ${plano}, ${brl(c.mensal)}/mês, ativação ${brl(v.ativacao)}. Gere o link no Escritório Virtual e cole em "Link da proposta".`, { atualizado_em: agora });
+  await gravar({ direcao: "int", autor: "sistema", tipo: "outro", texto: `Proposta enviada (${plano}, ${brl(c.mensal)}/mês). O lead está no Funil: gere o link no Escritório Virtual e cole no card do lead. O Ari continua atendendo.`, status: "interna" });
+  await srv.rpc("notificar", { p_tipo: "ari_quente", p_dados: { contato: ct.id, texto: `${nome}: proposta enviada (${plano}, ${brl(c.mensal)}/mês). Gere o link no Escritório Virtual.` } });
+  return { ok: true };
+}
+
 // lead pode receber? perdido, sem "não contatar", com autorização e respeitando 30 dias
 function rmkElegivel(c: any) {
   if (!c || c.status !== "perdido" || c.nao_contatar || c.excluido || !c.whats) return "não está mais como perdido, pediu para não ser contatado ou está sem WhatsApp";
@@ -508,6 +573,8 @@ Deno.serve(async (req) => {
   if (req.headers.get("x-segredo")) {
     const { data: seg } = await srv.rpc("segredos_push");
     if (!seg?.notif_segredo || req.headers.get("x-segredo") !== seg.notif_segredo) return new Response("proibido", { status: 403 });
+    const corpoInt = await req.json().catch(() => ({}));
+    if (corpoInt.acao === "proposta" && corpoInt.id) return json(await processarProposta(String(corpoInt.id)));
     const ap = await autoPesquisa();
     return json({ ...(await processarFila()), auto_pesquisa: ap });
   }
@@ -577,8 +644,9 @@ Deno.serve(async (req) => {
   const agora = new Date().toISOString();
   await srv.from("ari_mensagens").insert({ contato_id: ct.id, wa_msg_id: r.id, direcao: "out", autor: "jota", tipo: "texto", texto, status: "enviada", criado_em: agora, extra: b.link ? { link: true } : null });
   const muda: any = { ultima_msg_em: agora, lida_em: agora, atualizado_em: agora };
-  if (ct.estado === "ativo") muda.estado = "passado";
+  const passa = ct.estado === "ativo" && !b.manter; // manter: envio do link da proposta, o Ari continua
+  if (passa) muda.estado = "passado";
   await srv.from("ari_contatos").update(muda).eq("id", ct.id);
-  if (ct.estado === "ativo") await srv.from("ari_mensagens").insert({ contato_id: ct.id, direcao: "int", autor: "sistema", tipo: "outro", texto: "Você respondeu: o Ari parou de responder este cliente.", status: "interna", criado_em: new Date(Date.now() + 5).toISOString() });
+  if (passa) await srv.from("ari_mensagens").insert({ contato_id: ct.id, direcao: "int", autor: "sistema", tipo: "outro", texto: "Você respondeu: o Ari parou de responder este cliente.", status: "interna", criado_em: new Date(Date.now() + 5).toISOString() });
   return json({ ok: true });
 });
