@@ -243,8 +243,11 @@ let wabaCache = "";
 async function wabaId() {
   if (env("WA_WABA_ID")) return env("WA_WABA_ID");
   if (wabaCache) return wabaCache;
+  const { data: aj } = await srv.from("ari_ajustes").select("wa_waba_id").eq("id", 1).single();
+  if (aj?.wa_waba_id) { wabaCache = String(aj.wa_waba_id).trim(); return wabaCache; }
   const tk = env("WA_TOKEN");
   const { d } = await graph(`debug_token?input_token=${encodeURIComponent(tk)}`);
+  if (!d?.data?.granular_scopes) console.error("debug_token", JSON.stringify(d).slice(0, 500));
   const alvos = new Set<string>();
   for (const s of d?.data?.granular_scopes || []) if (/whatsapp_business/.test(s.scope)) for (const t of s.target_ids || []) alvos.add(String(t));
   for (const w of alvos) {
@@ -255,7 +258,7 @@ async function wabaId() {
 }
 async function modelosStatus() {
   const w = await wabaId();
-  if (!w) return { erro: "Não encontrei a conta do WhatsApp do Ari na Meta." };
+  if (!w) return { erro: "Não encontrei a conta do WhatsApp do Ari na Meta. Informe o ID da conta do WhatsApp Business (WABA) para o Claude cadastrar." };
   const { ok, d } = await graph(`${w}/message_templates?fields=name,status,category,language,rejected_reason&limit=200`);
   if (!ok) return { erro: d?.error?.message || "A Meta não respondeu." };
   const lista = (d?.data || []) as any[];
