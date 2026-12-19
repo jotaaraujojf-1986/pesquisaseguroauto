@@ -57,14 +57,18 @@ async function preencher(page, d) {
   return n;
 }
 
+// espera até 12 s o botão de continuar ficar ativo (o site consulta a placa/CEP antes de liberar)
 async function avancar(page) {
-  const bts = await page.$$("button, a[role=button]");
-  for (const b of bts) {
-    const ok = await b.evaluate((e, re) => {
-      const r = e.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && !e.disabled && new RegExp(re, "i").test(e.innerText || "");
-    }, BOTAO.source);
-    if (ok) { await b.click(); return true; }
+  for (let t = 0; t < 24; t++) {
+    const bts = await page.$$("button, a[role=button]");
+    for (const b of bts) {
+      const ok = await b.evaluate((e, re) => {
+        const r = e.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && !e.disabled && e.getAttribute("aria-disabled") !== "true" && new RegExp(re, "i").test(e.innerText || "");
+      }, BOTAO.source);
+      if (ok) { await b.click(); return true; }
+    }
+    await new Promise((r) => setTimeout(r, 500));
   }
   return false;
 }
@@ -95,7 +99,10 @@ async function robo(link, d) {
       etapas.push({ ...st, preenchidos });
       const antes = page.url();
       await new Promise((r) => setTimeout(r, 600));
-      if (!(await avancar(page))) return { ok: false, erro: "não achei o botão para continuar", etapas };
+      if (!(await avancar(page))) {
+        const depois = await estado(page); // o que apareceu depois de preencher (para ajustar o robô)
+        return { ok: false, erro: "não achei o botão para continuar", etapas: [...etapas, { ...depois, momento: "depois de preencher" }] };
+      }
       await page.waitForFunction((a) => location.href !== a, { timeout: 12000 }, antes).catch(() => {});
     }
     return { ok: false, erro: "não chegou na proposta", etapas };
