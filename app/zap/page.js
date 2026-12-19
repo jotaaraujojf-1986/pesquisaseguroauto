@@ -5,7 +5,7 @@
 import { useEffect } from "react";
 
 const PIXEL_ID = (process.env.NEXT_PUBLIC_META_PIXEL_ID || "").trim();
-const ZAP = "https://api.whatsapp.com/send?phone=5532999819954&text=" + encodeURIComponent("Oi Jota, vim pelo anúncio e quero minha cotação de seguro auto.");
+const ZAP = "https://api.whatsapp.com/send?phone=553284895341&text=" + encodeURIComponent("Oi Jota, vim pelo anúncio e quero minha cotação de seguro auto.");
 const VERDE = "#25D366";
 
 function iniciarPixel() {
@@ -51,7 +51,7 @@ export default function Zap() {
           <li>✓ Planos a partir de R$ 99,90/mês*</li>
         </ul>
 
-        <p style={{ fontSize: 13, color: "#5b6472", margin: "20px 0 0" }}>(32) 99981-9954</p>
+        <p style={{ fontSize: 13, color: "#5b6472", margin: "20px 0 0" }}>(32) 8489-5341</p>
         <p style={{ fontSize: 11, color: "#8a93a1", margin: "14px 0 0", lineHeight: 1.4 }}>
           *Valores de referência. Coberturas e preço variam conforme o veículo, o CEP e o plano contratado. A Loovi (CNPJ 34.504.257/0001-00) é uma representante de seguros da LTI Seguros S.A (CNPJ 47.006.254/0001-80). A LTI Seguros é participante da 2ª edição do Sandbox Regulatório da SUSEP, tendo seu plano de seguros registrado sob o nº 15414.649321/2021-55. A Loovi e a LTI Seguros S.A. fazem parte do mesmo grupo econômico, sendo ambas controladas (de forma direta ou indireta) pela mesma sociedade holding.
         </p>
