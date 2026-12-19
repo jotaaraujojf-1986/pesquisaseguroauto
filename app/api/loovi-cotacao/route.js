@@ -105,21 +105,25 @@ async function marcarAdicionais(page, d) {
     const info = await page.evaluate((re, chave) => {
       const r = new RegExp(re, "i");
       const folhas = [...document.querySelectorAll("body *")].filter((e) => r.test(e.textContent || "") && ![...e.children].some((c) => r.test(c.textContent || "")));
+      const ehChave = (x) => x.matches("[role=switch],[role=checkbox],input[type=checkbox],button[aria-pressed]") || (x.matches("button") && x.getAttribute("data-slot") !== "collapsible-trigger" && /^(checked|unchecked|on|off)$/.test(x.getAttribute("data-state") || ""));
       for (const f of folhas) {
         let el = f;
-        for (let i = 0; i < 6 && el; i++, el = el.parentElement) {
-          const alvo = el.matches("button,label,[role=checkbox],[role=switch],[role=button]") ? el : el.querySelector("input[type=checkbox],[role=checkbox],[role=switch],button");
-          if (alvo) {
-            const inp = alvo.matches("input") ? alvo : alvo.querySelector("input[type=checkbox]");
-            const marcado = inp ? inp.checked : ["checked", "on", "true"].includes(String(alvo.getAttribute("data-state") || alvo.getAttribute("aria-checked") || alvo.getAttribute("aria-pressed")));
+        for (let i = 0; i < 7 && el; i++, el = el.parentElement) {
+          const cands = [...el.querySelectorAll("[role=switch],[role=checkbox],input[type=checkbox],button")].filter(ehChave);
+          if (el.matches && ehChave(el)) cands.unshift(el);
+          if (cands.length) {
+            const alvo = cands[0];
+            const marcado = alvo.matches("input") ? alvo.checked : ["checked", "on", "true"].includes(String(alvo.getAttribute("aria-checked") || alvo.getAttribute("data-state") || alvo.getAttribute("aria-pressed")));
             alvo.setAttribute("data-robo", chave);
             return { achou: true, marcado, tag: alvo.tagName, html: alvo.outerHTML.slice(0, 300) };
           }
         }
       }
-      return { achou: false };
+      // não achou: devolve o bloco da tela para ajustar o robô
+      const f = folhas[0]; let bloco = f; for (let i = 0; i < 4 && bloco && bloco.parentElement; i++) bloco = bloco.parentElement;
+      return { achou: false, bloco: bloco ? bloco.outerHTML.slice(0, 2500) : null };
     }, re, chave);
-    if (!info.achou) { log.push({ chave, achou: false }); continue; }
+    if (!info.achou) { log.push({ chave, achou: false, bloco: info.bloco }); continue; }
     let clicou = false;
     if (info.marcado !== quer[chave]) { await page.click(`[data-robo="${chave}"]`).catch(() => {}); clicou = true; await new Promise((r) => setTimeout(r, 1800)); }
     log.push({ chave, quer: quer[chave], estava: info.marcado, clicou, antes, depois: await mensalidade(page), tag: info.tag, html: info.html });
