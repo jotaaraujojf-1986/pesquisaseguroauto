@@ -144,8 +144,9 @@ function semApresentacao(t: string) {
 // na primeira resposta da conversa, o Ari precisa se apresentar como assistente virtual
 // (o aviso de dados e do APAGAR vem quando ele pede CPF e endereço)
 const APRESENTACAO = "Oi! Aqui é Ari, assistente virtual do Jota Araújo, Executivo Loovi.";
-function garantirApresentacao(r: any, conversa: { role: string }[]) {
-  if (!r?.texto || conversa.some((m) => m.role === "assistant") || /assistente virtual/i.test(r.texto)) return;
+// jaFalou: o Ari já mandou alguma mensagem nesta conversa (mensagem do Jota ou modelo não contam)
+function garantirApresentacao(r: any, jaFalou: boolean) {
+  if (!r?.texto || jaFalou || /assistente virtual/i.test(r.texto)) return;
   r.texto = [APRESENTACAO, r.texto].join("\n\n");
 }
 
@@ -368,7 +369,7 @@ Deno.serve(async (req) => {
       return json({ erro: "Conversa inválida." }, 400);
     const r: any = await gerarAuto(chave, conversa, modelo, cfg);
     if (r.erro) return json(r, 502);
-    garantirApresentacao(r, conversa);
+    garantirApresentacao(r, conversa.some((m: any) => m.role === "assistant"));
     r.texto = mascararCpf(r.texto || "", conversa);
     await sugerir(r, conversa[conversa.length - 1].content, null, "teste", "Teste no painel");
     await srv.from("ari_uso").insert({ origem: "teste", modelo: r.modelo, tokens_entrada: r.uso.entrada + r.uso.cacheGrava, tokens_cache: r.uso.cache, tokens_saida: r.uso.saida, custo_usd: r.uso.custo_usd.toFixed(5) });
@@ -423,9 +424,14 @@ Deno.serve(async (req) => {
   // cliente real: marca como lida e mostra "digitando…" enquanto o Ari pensa
   const ultCli = [...(hist || [])].reverse().find((m: any) => m.autor === "cliente" && m.wa_msg_id); // hist já está em ordem cronológica
   if (real && ultCli) await waEnviar(null, { status: "read", message_id: ultCli.wa_msg_id, typing_indicator: { type: "text" } });
-  const r: any = await gerarAuto(chave, conversa, modelo, cfg, ct.nome ? `\nNome do contato no WhatsApp: ${ct.nome}.` : "");
+  const ariJaFalou = (hist || []).some((m: any) => m.autor === "ari");
+  const doJota = (hist || []).some((m: any) => m.autor === "jota");
+  const extra = (ct.nome ? `\nNome do contato no WhatsApp: ${ct.nome}.` : "") +
+    (doJota ? "\nAs mensagens marcadas como do Jota foram escritas ou enviadas por ele (inclusive modelos com botões). Continue a partir delas, sem repetir o que ele já disse. Se o cliente pedir algo que só o Jota pode fazer, como enviar os valores de uma cotação já pronta, diga que o Jota envia em seguida e passe a conversa para ele." : "") +
+    (!ariJaFalou && doJota ? "\nEsta é a sua primeira mensagem nesta conversa: apresente-se como assistente virtual do Jota." : "");
+  const r: any = await gerarAuto(chave, conversa, modelo, cfg, extra);
   if (r.erro) return json(r, 502);
-  garantirApresentacao(r, conversa);
+  garantirApresentacao(r, ariJaFalou);
   r.texto = mascararCpf(r.texto || "", conversa);
   await sugerir(r, conversa[conversa.length - 1].content, ct.id, ct.simulado ? "teste" : "conversa", ct.nome || "Cliente");
 

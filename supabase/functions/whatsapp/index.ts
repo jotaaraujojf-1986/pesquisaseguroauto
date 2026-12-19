@@ -2,6 +2,7 @@
 //  - GET: verificação do webhook pela Meta (hub.verify_token = WA_VERIFY_TOKEN).
 //  - POST da Meta (com X-Hub-Signature-256): mensagens recebidas e status das enviadas.
 //  - POST do painel (administrador logado): { acao: "enviar", contato_id, texto, link? } envia como Jota.
+//    Modelos: { acao: "modelos_status" | "modelos_cadastrar" | "modelo_enviar" (modelo, vars, contato_id | crm_id | entrevista_id) }.
 //    Remarketing: { acao: "rmk_status" | "rmk_enfileirar" (crm_ids) | "rmk_cancelar" | "rmk_pausar" (pausar: bool) }.
 //  - POST do banco (pg_cron, x-segredo = notif_segredo): { acao: "processar_fila" } envia um lote do remarketing.
 // Segredos: WA_TOKEN, WA_PHONE_ID, WA_APP_SECRET, WA_VERIFY_TOKEN.
@@ -214,6 +215,110 @@ async function qualidadeNumero(): Promise<string> {
   } catch (_) { return ""; }
 }
 
+/* ================= Modelos de mensagem (aprovados pela Meta) ================= */
+// {{1}} = primeiro nome; {{2}} = veículo. "auto" = só o disparo automático usa.
+const MODELOS_WA = [
+  { nome: "remarketing_cotacao", titulo: "Remarketing (automático)", cat: "MARKETING", auto: true, vars: ["nome"], ex: ["Maria"],
+    texto: "Oi, {{1}}! Aqui é o Jota Araújo, Executivo Loovi. Há um tempo você conversou comigo sobre o seguro do seu carro. Ainda faz sentido receber uma cotação? É rápido e sem compromisso.",
+    botoes: ["Quero a cotação", "Não quero mais receber"] },
+  { nome: "retomar_conversa", titulo: "Retomar conversa", cat: "MARKETING", vars: ["nome"], ex: ["Maria"],
+    texto: "Oi, {{1}}! Aqui é o Jota Araújo, Executivo Loovi. Passando para saber se ficou alguma dúvida sobre o seguro do seu carro. Posso te ajudar em algo?" },
+  { nome: "cotacao_pronta", titulo: "Cotação pronta", cat: "UTILITY", vars: ["nome", "veiculo"], ex: ["Maria", "HB20 2023"],
+    texto: "Oi, {{1}}! A cotação do seguro do seu {{2}} está pronta. Posso te enviar os valores por aqui?", botoes: ["Pode enviar", "Agora não"] },
+  { nome: "lembrete_retorno", titulo: "Lembrete de retorno", cat: "UTILITY", vars: ["nome"], ex: ["Maria"],
+    texto: "Oi, {{1}}! Aqui é o Jota Araújo, Executivo Loovi. Combinamos de conversar hoje sobre o seguro do seu carro. Podemos continuar?", botoes: ["Sim, vamos", "Outro dia"] },
+  { nome: "pos_pesquisa", titulo: "Depois da pesquisa", cat: "MARKETING", vars: ["nome"], ex: ["Maria"],
+    texto: "Oi, {{1}}! Aqui é o Jota Araújo, Executivo Loovi. Obrigado por responder nossa pesquisa sobre seguro auto. Como combinado, posso preparar uma cotação para o seu carro. Antes, ficou alguma dúvida que eu possa esclarecer?" },
+  { nome: "contato_salvo", titulo: "Contato salvo", cat: "MARKETING", vars: ["nome"], ex: ["Maria"],
+    texto: "Oi, {{1}}! Aqui é o Jota Araújo, Executivo Loovi. Salvei seu contato, como você pediu. Antes de preparar sua cotação, ficou alguma dúvida que eu possa esclarecer?" },
+];
+const preencher = (t: string, v: string[]) => t.replace(/\{\{(\d)\}\}/g, (_, n) => v[Number(n) - 1] || "");
+const graph = async (caminho: string, metodo = "GET", corpo?: unknown) => {
+  const r = await fetch(`${GRAPH}/${caminho}`, { method: metodo, headers: { Authorization: `Bearer ${env("WA_TOKEN")}`, "Content-Type": "application/json" }, body: corpo ? JSON.stringify(corpo) : undefined });
+  const d = await r.json().catch(() => ({}));
+  return { ok: r.ok, d };
+};
+// conta do WhatsApp (WABA) do número do Ari: WA_WABA_ID ou descoberta pela permissão do token
+let wabaCache = "";
+async function wabaId() {
+  if (env("WA_WABA_ID")) return env("WA_WABA_ID");
+  if (wabaCache) return wabaCache;
+  const tk = env("WA_TOKEN");
+  const { d } = await graph(`debug_token?input_token=${encodeURIComponent(tk)}`);
+  const alvos = new Set<string>();
+  for (const s of d?.data?.granular_scopes || []) if (/whatsapp_business/.test(s.scope)) for (const t of s.target_ids || []) alvos.add(String(t));
+  for (const w of alvos) {
+    const { ok, d: nums } = await graph(`${w}/phone_numbers?fields=id`);
+    if (ok && (nums?.data || []).some((n: any) => String(n.id) === env("WA_PHONE_ID"))) { wabaCache = w; return w; }
+  }
+  return "";
+}
+async function modelosStatus() {
+  const w = await wabaId();
+  if (!w) return { erro: "Não encontrei a conta do WhatsApp do Ari na Meta." };
+  const { ok, d } = await graph(`${w}/message_templates?fields=name,status,category,language,rejected_reason&limit=200`);
+  if (!ok) return { erro: d?.error?.message || "A Meta não respondeu." };
+  const lista = (d?.data || []) as any[];
+  return { modelos: MODELOS_WA.map((m) => { const x = lista.find((t) => t.name === m.nome && t.language === "pt_BR");
+    return { nome: m.nome, titulo: m.titulo, auto: !!m.auto, vars: m.vars, texto: m.texto, botoes: m.botoes || [], status: x ? String(x.status) : "", categoria: x ? String(x.category) : m.cat, motivo: x && x.rejected_reason && x.rejected_reason !== "NONE" ? String(x.rejected_reason) : "" }; }) };
+}
+async function modelosCadastrar() {
+  const st: any = await modelosStatus();
+  if (st.erro) return st;
+  const w = await wabaId(), feitos: string[] = [], erros: string[] = [];
+  for (const m of MODELOS_WA) {
+    if (st.modelos.find((x: any) => x.nome === m.nome)?.status) continue;
+    const components: any[] = [{ type: "BODY", text: m.texto, example: { body_text: [m.ex] } }];
+    if (m.botoes) components.push({ type: "BUTTONS", buttons: m.botoes.map((t) => ({ type: "QUICK_REPLY", text: t })) });
+    const { ok, d } = await graph(`${w}/message_templates`, "POST", { name: m.nome, language: "pt_BR", category: m.cat, components });
+    if (ok) feitos.push(m.titulo); else erros.push(`${m.titulo}: ${d?.error?.error_user_msg || d?.error?.message || "recusado"}`);
+  }
+  return { ok: true, feitos, erros };
+}
+async function modeloEnviar(b: any) {
+  const m = MODELOS_WA.find((x) => x.nome === String(b.modelo || "") && !x.auto);
+  if (!m) return { erro: "Modelo inválido." };
+  const vars = (Array.isArray(b.vars) ? b.vars : []).map((v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, 60));
+  if (vars.length < m.vars.length || vars.slice(0, m.vars.length).some((v: string) => !v)) return { erro: "Preencha os campos do modelo." };
+  let ct: any = null, crm: any = null, para = "";
+  if (b.contato_id) {
+    const { data } = await srv.from("ari_contatos").select("*").eq("id", String(b.contato_id)).maybeSingle();
+    ct = data; if (!ct || ct.simulado) return { erro: "Conversa não encontrada." };
+    if (ct.nao_contatar) return { erro: "Este cliente pediu para não ser contatado." };
+    para = ct.wa_id;
+    if (ct.crm_id) [crm] = await crmComPesquisa([ct.crm_id]);
+  } else {
+    let id = String(b.crm_id || "");
+    if (!id && b.entrevista_id) { const { data } = await srv.from("crm").select("id").eq("entrevista_id", String(b.entrevista_id)).maybeSingle(); id = data?.id || ""; }
+    if (id) [crm] = await crmComPesquisa([id]);
+    if (!crm || crm.excluido) return { erro: "Lead não encontrado." };
+    if (crm.nao_contatar) return { erro: "Este lead pediu para não ser contatado." };
+    if (!crm.whats) return { erro: "Este lead está sem WhatsApp." };
+    para = "55" + String(crm.whats).replace(/\D/g, "").replace(/^55(?=\d{10,11}$)/, "");
+  }
+  const r: any = await waEnviar(para, { type: "template", template: { name: m.nome, language: { code: "pt_BR" },
+    components: [{ type: "body", parameters: vars.slice(0, m.vars.length).map((t: string) => ({ type: "text", text: t })) }] } });
+  if (r.erro) return { erro: /template|132001|132000/i.test(String(r.erro) + r.codigo) ? "A Meta ainda não aprovou este modelo ou recusou o envio: " + r.erro : "O WhatsApp recusou: " + r.erro };
+  const agora = new Date().toISOString(), texto = preencher(m.texto, vars) + (m.botoes ? "\n[Botões: " + m.botoes.join(" | ") + "]" : "");
+  if (!ct) {
+    const waId = r.waId || para;
+    let { data } = await srv.from("ari_contatos").select("*").eq("wa_id", waId).maybeSingle();
+    if (!data) ({ data } = await srv.from("ari_contatos").select("*").eq("whats", await normalizar(para)).eq("simulado", false).maybeSingle());
+    if (!data) ({ data } = await srv.from("ari_contatos").insert({ wa_id: waId, whats: await normalizar(para), nome: crm?.nome || null, estado: "ativo", simulado: false, crm_id: crm?.id || null, ultima_msg_em: agora, criado_em: agora, atualizado_em: agora }).select("*").single());
+    ct = data;
+  }
+  if (ct) {
+    await srv.from("ari_mensagens").insert({ contato_id: ct.id, wa_msg_id: r.id, direcao: "out", autor: "jota", tipo: "texto", texto, status: "enviada", criado_em: agora, extra: { modelo: m.nome } });
+    // quando o cliente responder, o Ari conduz a conversa
+    await srv.from("ari_contatos").update({ estado: "ativo", crm_id: ct.crm_id || crm?.id || null, ultima_msg_em: agora, lida_em: agora, atualizado_em: agora }).eq("id", ct.id);
+  }
+  if (crm) {
+    const notas = [...(Array.isArray(crm.notas) ? crm.notas : []), { quando: hojeBR(), txt: `Modelo "${m.titulo}" enviado pelo WhatsApp do Ari.` }];
+    await srv.from("crm").update({ notas, atualizado_em: agora }).eq("id", crm.id);
+  }
+  return { ok: true, contato_id: ct?.id || null };
+}
+
 // lead pode receber? perdido, sem "não contatar", com autorização e respeitando 30 dias
 function rmkElegivel(c: any) {
   if (!c || c.status !== "perdido" || c.nao_contatar || c.excluido || !c.whats) return "não está mais como perdido, pediu para não ser contatado ou está sem WhatsApp";
@@ -339,8 +444,17 @@ Deno.serve(async (req) => {
       if (ch.field === "messages") tarefas.push(...(await receber(ch.value)));
       // freio: qualidade do número ou do modelo caiu
       if (ch.field === "phone_number_quality_update" && /FLAGGED|DOWNGRADE|RESTRICT/i.test(String(ch.value?.event || ""))) await pausarRmk("a Meta sinalizou queda de qualidade do número (" + ch.value?.event + ").");
-      if (ch.field === "message_template_quality_update" && /RED|YELLOW/i.test(String(ch.value?.new_quality_score || ""))) await pausarRmk(`o modelo "${ch.value?.message_template_name || ""}" caiu de qualidade.`);
-      if (ch.field === "message_template_status_update" && /PAUSED|DISABLED|REJECTED/i.test(String(ch.value?.event || ""))) await pausarRmk(`o modelo "${ch.value?.message_template_name || ""}" foi ${ch.value?.event}.`);
+      if (ch.field === "message_template_quality_update" || ch.field === "message_template_status_update") {
+        const nomeMod = String(ch.value?.message_template_name || "");
+        const { data: aj } = await srv.from("ari_ajustes").select("rmk_modelo").eq("id", 1).single();
+        const doRmk = nomeMod === (aj?.rmk_modelo || "remarketing_cotacao");
+        if (doRmk && ch.field === "message_template_quality_update" && /RED|YELLOW/i.test(String(ch.value?.new_quality_score || ""))) await pausarRmk(`o modelo "${nomeMod}" caiu de qualidade.`);
+        if (doRmk && ch.field === "message_template_status_update" && /PAUSED|DISABLED|REJECTED/i.test(String(ch.value?.event || ""))) await pausarRmk(`o modelo "${nomeMod}" foi ${ch.value?.event}.`);
+        if (ch.field === "message_template_status_update" && /APPROVED|REJECTED/i.test(String(ch.value?.event || ""))) {
+          const t = MODELOS_WA.find((x) => x.nome === nomeMod)?.titulo || nomeMod;
+          await srv.rpc("notificar", { p_tipo: "ari_resposta", p_dados: { texto: /APPROVED/i.test(String(ch.value?.event)) ? `A Meta aprovou o modelo "${t}".` : `A Meta recusou o modelo "${t}". Veja em Ari > Ajustes.` } });
+        }
+      }
     }
     // responde já à Meta; o Ari responde em segundo plano
     if (tarefas.length) (globalThis as any).EdgeRuntime?.waitUntil?.(Promise.all(tarefas));
@@ -401,6 +515,11 @@ Deno.serve(async (req) => {
     }
     if (linhas.length) { const { error } = await srv.from("rmk_disparos").insert(linhas); if (error) return json({ erro: error.message }, 500); }
     return json({ ok: true, enfileirados: linhas.length, pulados });
+  }
+  if (b.acao === "modelos_status" || b.acao === "modelos_cadastrar" || b.acao === "modelo_enviar") {
+    if (!conectado()) return json({ erro: "WhatsApp não conectado." }, 409);
+    const r: any = b.acao === "modelos_status" ? await modelosStatus() : b.acao === "modelos_cadastrar" ? await modelosCadastrar() : await modeloEnviar(b);
+    return json(r, r.erro ? 400 : 200);
   }
   if (b.acao !== "enviar") return json({ erro: "Ação inválida." }, 400);
   const texto = String(b.texto || "").trim().slice(0, 4000);
