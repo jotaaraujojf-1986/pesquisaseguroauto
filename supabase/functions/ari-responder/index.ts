@@ -389,7 +389,7 @@ Deno.serve(async (req) => {
   // o Ari vê só as imagens/PDFs mais recentes (até 3, entre as últimas 12 mensagens), para não pagar de novo por imagens antigas
   const anexos: any[] = [];
   const recentes = new Set<any>();
-  for (const m of [...crono].reverse().slice(0, 12)) if (m.autor === "cliente" && m.extra?.media_id && recentes.size < 3) recentes.add(m);
+  for (const m of [...crono].reverse().slice(0, 12)) if (m.autor === "cliente" && m.tipo !== "audio" && m.extra?.media_id && recentes.size < 3) recentes.add(m);
   const marca = new Map<any, string>();
   for (const m of recentes) {
     const bloco = real ? await baixarMidia(m.extra.media_id) : null;
@@ -398,6 +398,10 @@ Deno.serve(async (req) => {
   cfg.anexos = anexos;
   const lista = crono.filter((m) => m.autor !== "sistema").map((m) => {
     if (m.autor === "cliente") {
+      if (m.tipo === "audio") {
+        if (m.extra?.transcricao) return { role: "user", content: "[Áudio transcrito] " + m.extra.transcricao };
+        return { role: "user", content: "[O cliente mandou um áudio que não deu para transcrever. Peça com gentileza para ele escrever ou mandar o áudio de novo.]" };
+      }
       if (m.extra?.media_id) {
         const oque = m.tipo === "imagem" ? "uma imagem" : "um documento";
         const leg = m.extra.legenda ? ` com a legenda: "${m.extra.legenda}"` : "";

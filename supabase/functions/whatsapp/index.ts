@@ -65,6 +65,42 @@ function conteudoMsg(m: any): { tipo: string; texto: string } {
   return { tipo: "outro", texto: "Mensagem que o app não mostra (" + m.type + ")" };
 }
 
+// áudio do cliente -> texto (OpenAI). Guarda a transcrição na própria mensagem.
+async function transcrever(msgId: string, mediaId: string) {
+  const chave = env("OPENAI_API_KEY");
+  if (!chave || !conectado()) return;
+  try {
+    const r1 = await fetch(`${GRAPH}/${mediaId}`, { headers: { Authorization: `Bearer ${env("WA_TOKEN")}` } });
+    const info = await r1.json().catch(() => ({}));
+    if (!r1.ok || !info?.url || Number(info.file_size || 0) > 24 * 1024 * 1024) throw new Error("não deu para baixar o áudio");
+    const r2 = await fetch(info.url, { headers: { Authorization: `Bearer ${env("WA_TOKEN")}` } });
+    if (!r2.ok) throw new Error("não deu para baixar o áudio");
+    const mime = String(info.mime_type || "audio/ogg").split(";")[0].trim();
+    const ext = mime.includes("mpeg") ? "mp3" : mime.includes("mp4") || mime.includes("aac") ? "m4a" : mime.includes("amr") ? "amr" : "ogg";
+    const audio = new Blob([await r2.arrayBuffer()], { type: mime });
+    let texto = "", erro = "";
+    for (const modelo of [env("OPENAI_TRANSCRICAO_MODELO") || "gpt-4o-mini-transcribe", "whisper-1"]) {
+      const f = new FormData();
+      f.append("file", audio, `audio.${ext}`);
+      f.append("model", modelo);
+      f.append("language", "pt");
+      f.append("response_format", "json");
+      const r = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${chave}` }, body: f });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok) { texto = String(d.text || "").trim(); erro = ""; break; }
+      erro = d?.error?.message || `HTTP ${r.status}`;
+      if (r.status === 401 || r.status === 429) break; // chave inválida ou sem crédito: não adianta outro modelo
+    }
+    if (erro) throw new Error(erro);
+    const { data: msg } = await srv.from("ari_mensagens").select("extra").eq("id", msgId).single();
+    await srv.from("ari_mensagens").update({ texto: ("🎤 " + (texto || "(áudio sem fala)")).slice(0, 4000), extra: { ...(msg?.extra || {}), transcricao: texto || "(áudio sem fala)" } }).eq("id", msgId);
+  } catch (e) {
+    console.error("transcrever", String(e));
+    const { data: msg } = await srv.from("ari_mensagens").select("extra").eq("id", msgId).single();
+    await srv.from("ari_mensagens").update({ extra: { ...(msg?.extra || {}), transcricao_erro: String((e as Error)?.message || e).slice(0, 200) } }).eq("id", msgId);
+  }
+}
+
 async function chamarAri(contatoId: string, msgId: string) {
   const { data: aj } = await srv.from("ari_ajustes").select("espera_s").eq("id", 1).single();
   await dorme(Math.max(2, Math.min(20, aj?.espera_s ?? 6)) * 1000);
@@ -116,7 +152,7 @@ async function receber(valor: any) {
     }
     const { tipo, texto } = conteudoMsg(m);
     // imagem ou documento: guarda o id da mídia na Meta para o Ari poder ver
-    const midia = m.type === "image" ? m.image : m.type === "document" ? m.document : null;
+    const midia = m.type === "image" ? m.image : m.type === "document" ? m.document : m.type === "audio" ? m.audio : null;
     const extra = midia?.id ? { media_id: String(midia.id), mime: String(midia.mime_type || ""), legenda: String(midia.caption || "").slice(0, 500) } : null;
     const { data: msg, error: e2 } = await srv.from("ari_mensagens").insert({
       contato_id: ct.id, wa_msg_id: m.id, direcao: "in", autor: "cliente", tipo, texto: texto.slice(0, 4000), status: "recebida", extra,
@@ -137,7 +173,18 @@ async function receber(valor: any) {
     if (rmk === "saiu") { await srv.rpc("notificar", { p_tipo: "ari_resposta", p_dados: { contato: ct.id, texto: `${nome} pediu para não receber mais mensagens (remarketing).`, novo } }); continue; }
     if (rmk === "sim") await srv.rpc("notificar", { p_tipo: "ari_quente", p_dados: { contato: ct.id, texto: `${nome} respondeu o remarketing: quer a cotação!` } });
     const { data: aj } = await srv.from("ari_ajustes").select("ligado").eq("id", 1).single();
-    if (estado === "ativo" && aj?.ligado) tarefas.push(chamarAri(ct.id, msg.id));
+    const ari = estado === "ativo" && aj?.ligado;
+    if (tipo === "audio" && extra?.media_id) {
+      // transcreve antes de o Ari responder (em segundo plano, a Meta já recebe o ok)
+      tarefas.push((async () => {
+        await transcrever(msg.id, extra.media_id);
+        if (ari) await chamarAri(ct.id, msg.id);
+        else {
+          const { data: t } = await srv.from("ari_mensagens").select("texto").eq("id", msg.id).single();
+          await srv.rpc("notificar", { p_tipo: "ari_resposta", p_dados: { contato: ct.id, texto: `${nome}: ${String(t?.texto || texto).slice(0, 120)}`, novo } });
+        }
+      })());
+    } else if (ari) tarefas.push(chamarAri(ct.id, msg.id));
     else await srv.rpc("notificar", { p_tipo: "ari_resposta", p_dados: { contato: ct.id, texto: `${nome}: ${texto.slice(0, 120)}`, novo } });
   }
   return tarefas;
