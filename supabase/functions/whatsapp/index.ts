@@ -372,9 +372,15 @@ async function processarProposta(id: string) {
   const { data: ct } = await srv.from("ari_contatos").select("*").eq("id", q.contato_id).maybeSingle();
   if (!ct) return { ok: false, motivo: "conversa não encontrada" };
   const { data: seg } = await srv.rpc("segredos_push");
+  // o telefone no PDF é o do próprio Ari (o número desta conversa)
+  let telAri = "";
+  try {
+    const tk = Deno.env.get("WA_TOKEN"), ph = Deno.env.get("WA_PHONE_ID");
+    if (tk && ph) telAri = String((await (await fetch(`https://graph.facebook.com/v23.0/${ph}?fields=display_phone_number`, { headers: { Authorization: `Bearer ${tk}` }, signal: AbortSignal.timeout(8000) })).json())?.display_phone_number || "");
+  } catch (_) { /* sem o número, o PDF orienta a responder nesta conversa */ }
   let r: any = {};
   try {
-    const resp = await fetch(ROBO_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, segredo: seg?.notif_segredo }), signal: AbortSignal.timeout(115000) });
+    const resp = await fetch(ROBO_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, segredo: seg?.notif_segredo, tel: telAri }), signal: AbortSignal.timeout(115000) });
     r = await resp.json().catch(() => ({ erro: `HTTP ${resp.status}` }));
   } catch (_) { r = { erro: "o robô de cotação não respondeu a tempo" }; }
   const nome = ct.nome || "Cliente", agora = new Date().toISOString();

@@ -176,7 +176,9 @@ async function robo(link0, d) {
 }
 
 /* ---------- PDF da proposta (visual parecido com a proposta da Loovi, assinado pelo Executivo) ---------- */
-const EXEC = { nome: "Jonathas Antonio de Araujo", titulo: "Jota Araújo", tel: "(32) 99981-9954" };
+const EXEC = { nome: "Jonathas Antonio de Araujo", titulo: "Jota Araújo" };
+// telefone do Ari (vem da função do WhatsApp): "+55 32 99999-9999" -> "(32) 99999-9999"
+const telFmt = (t) => { const d = String(t || "").replace(/\D/g, "").replace(/^55(?=\d{10,11}$)/, ""); return d.length === 11 ? `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}` : d.length === 10 ? `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}` : ""; };
 const brl = (v) => "R$ " + Number(v || 0).toFixed(2).replace(".", ",").replace(/\B(?=(\d{3})+(?!\d))/g, ".");
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 function planoNome(e) { return e.colisao && e.vidros ? "Completo" : e.colisao ? "Melhor custo-benefício" : e.vidros ? "Básico + vidros" : "Básico"; }
@@ -185,7 +187,7 @@ function calcular(v, e) {
   return { mensal, primeiro: Math.round((mensal + v.ativacao) * 100) / 100 };
 }
 function htmlProposta(p) {
-  const { v, e, c } = p;
+  const { v, e, c } = p, tel = telFmt(p.tel);
   const linhaAd = (ok, nome, val) => (ok ? `<div class="linha"><span>${nome}</span><b>${brl(val)}</b></div>` : "");
   const cob = (tit, sub, itens, tag = "Incluído") => `<div class="cob"><div class="cab"><div><h4>${tit}</h4><div class="sub">${sub}</div></div><span class="chip">✓ ${tag}</span></div><ul>${itens.map((i) => `<li>${i}</li>`).join("")}</ul></div>`;
   const legal = "CW Technology Ltda. (Loovi), CNPJ nº 34.504.257/0001-00, Rua Queluzita, nº 34, sala 1801, Bloco 02, Belo Horizonte/MG, CEP 31920-011, é representante de seguros da LTI Seguros S.A. (CNPJ nº 47.006.254/0001-80), nos termos da Resolução CNSP nº 431/2021. A Loovi não é seguradora e não assume os riscos das coberturas. Os seguros são subscritos pela LTI Seguros S.A., autorizada a funcionar pela Susep, a quem cabe a decisão sobre aceitação do risco, regulação e liquidação de sinistros. A Loovi e a LTI Seguros S.A. integram o mesmo grupo econômico. O controlador da seguradora detém, direta ou indiretamente, o controle da Loovi. A Loovi é remunerada pela LTI Seguros S.A. pela atividade de representação. O registro do produto é automático e não representa aprovação ou recomendação por parte da Susep. A aceitação da proposta está sujeita à análise do risco. Processo Susep nº 15414.662276/2026-39. Situação cadastral da seguradora em https://www.gov.br/susep/pt-br.";
@@ -243,7 +245,7 @@ body{font-family:Poppins,sans-serif;color:#141a2e;font-size:10pt;line-height:1.4
   <div class="h3t">Sem letras pequenas nos valores</div><div class="big" style="margin-bottom:4px">Saiba o que você paga.</div>
   <div class="passos"><div class="passo"><span class="n">1</span><b>Na contratação</b><p>1ª mensalidade ${brl(c.mensal)} + ativação ${brl(v.ativacao)}</p><div class="v">${brl(c.primeiro)}</div></div>
     <div class="passo"><span class="n">2</span><b>A partir do segundo mês</b><p>Mensalidade regular. A ativação não se repete.</p><div class="v">${brl(c.mensal)}/mês</div></div></div>
-  <div class="exec"><div><small>SEU EXECUTIVO LOOVI</small><b>${EXEC.nome}</b><p>Quer entender uma cobertura ou contratar? Fale direto com quem preparou esta proposta para você.</p></div><div class="tel">${EXEC.tel}</div></div>
+  <div class="exec"><div><small>SEU EXECUTIVO LOOVI</small><b>${EXEC.nome}</b><p>Quer entender uma cobertura ou contratar? Fale direto com quem preparou esta proposta para você.</p></div><div class="tel">${tel ? "WhatsApp " + tel : "Responda nesta conversa"}</div></div>
   <p class="fim">Seu próximo caminho começa com uma boa escolha.</p>
   <div class="legal">* Seguros garantidos pela LTI Seguros S.A., uma empresa do Grupo Loovi. ${legal}</div>
 </section></body></html>`;
@@ -260,7 +262,7 @@ async function gerarPdf(html) {
 const mascaraPlaca = (p) => { const x = String(p || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); return x.length === 7 ? `${x.slice(0, 3)} ••${x.slice(5)}` : x; };
 
 export async function POST(req) {
-  const { id, segredo } = await req.json().catch(() => ({}));
+  const { id, segredo, tel: telAri } = await req.json().catch(() => ({}));
   if (!id || !segredo) return Response.json({ erro: "pedido inválido" }, { status: 400 });
   const job = await rpc("loovi_cotacao_pegar", { p_segredo: segredo, p_id: id });
   if (!job || !job.entrada || !job.link) return Response.json({ erro: "proibido" }, { status: 403 });
@@ -278,7 +280,7 @@ export async function POST(req) {
     r.escolha = e; r.plano = planoNome(e); r.calculo = c;
     const quando = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date());
     try {
-      pdf = await gerarPdf(htmlProposta({ v: r.valores, e, c, nome: String(d.nome || d.nome_completo || "").trim().split(/\s+/)[0] || "cliente", veiculo: r.veiculo || d.veiculo || "", placa: mascaraPlaca(d.placa), uso: /aplicativo|uber|99|t[aá]xi|entrega|profission|motorista/i.test(d.uso || "") ? "profissional" : "particular", quando }));
+      pdf = await gerarPdf(htmlProposta({ v: r.valores, e, c, nome: String(d.nome || d.nome_completo || "").trim().split(/\s+/)[0] || "cliente", veiculo: r.veiculo || d.veiculo || "", placa: mascaraPlaca(d.placa), uso: /aplicativo|uber|99|t[aá]xi|entrega|profission|motorista/i.test(d.uso || "") ? "profissional" : "particular", quando, tel: telAri }));
     } catch (err) { r.ok = false; r.erro = "não consegui montar o PDF: " + String(err?.message || err).slice(0, 200); }
   }
   await rpc("loovi_cotacao_salvar", { p_segredo: segredo, p_id: id, p_res: r });
