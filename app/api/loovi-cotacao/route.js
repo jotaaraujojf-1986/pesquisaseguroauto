@@ -88,6 +88,45 @@ async function escolher(page, d) {
   return n;
 }
 
+// valor da mensalidade mostrado na tela da proposta
+async function mensalidade(page) {
+  return page.evaluate(() => {
+    const m = document.body.innerText.match(/R\$\s*([\d.]+,\d{2})\s*\n?\s*\/\s*M[eê]s/i);
+    return m ? Number(m[1].replace(/\./g, "").replace(",", ".")) : null;
+  });
+}
+// marca os adicionais escolhidos pelo lead (colisão + terceiros + APP, vidros) na tela da proposta
+async function marcarAdicionais(page, d) {
+  const quer = { colisao: !!d.colisao, vidros: !!d.vidros };
+  const log = [];
+  for (const [chave, re] of [["colisao", "Colis[aã]o \\+ Terceiros"], ["vidros", "Vidros completos"]]) {
+    const antes = await mensalidade(page);
+    // elemento clicável mais próximo do texto do adicional
+    const info = await page.evaluate((re, chave) => {
+      const r = new RegExp(re, "i");
+      const folhas = [...document.querySelectorAll("body *")].filter((e) => r.test(e.textContent || "") && ![...e.children].some((c) => r.test(c.textContent || "")));
+      for (const f of folhas) {
+        let el = f;
+        for (let i = 0; i < 6 && el; i++, el = el.parentElement) {
+          const alvo = el.matches("button,label,[role=checkbox],[role=switch],[role=button]") ? el : el.querySelector("input[type=checkbox],[role=checkbox],[role=switch],button");
+          if (alvo) {
+            const inp = alvo.matches("input") ? alvo : alvo.querySelector("input[type=checkbox]");
+            const marcado = inp ? inp.checked : ["checked", "on", "true"].includes(String(alvo.getAttribute("data-state") || alvo.getAttribute("aria-checked") || alvo.getAttribute("aria-pressed")));
+            alvo.setAttribute("data-robo", chave);
+            return { achou: true, marcado, tag: alvo.tagName, html: alvo.outerHTML.slice(0, 300) };
+          }
+        }
+      }
+      return { achou: false };
+    }, re, chave);
+    if (!info.achou) { log.push({ chave, achou: false }); continue; }
+    let clicou = false;
+    if (info.marcado !== quer[chave]) { await page.click(`[data-robo="${chave}"]`).catch(() => {}); clicou = true; await new Promise((r) => setTimeout(r, 1800)); }
+    log.push({ chave, quer: quer[chave], estava: info.marcado, clicou, antes, depois: await mensalidade(page), tag: info.tag, html: info.html });
+  }
+  return log;
+}
+
 // espera até 12 s o botão de continuar ficar ativo (o site consulta a placa/CEP antes de liberar)
 async function avancar(page) {
   for (let t = 0; t < 24; t++) {
@@ -104,7 +143,8 @@ async function avancar(page) {
   return false;
 }
 
-async function robo(link, d) {
+async function robo(link0, d) {
+  const link = link0;
   const etapas = [];
   let browser;
   try {
@@ -129,11 +169,15 @@ async function robo(link, d) {
       const st = await estado(page);
       if (/\/proposta/.test(st.url) && !/demo/.test(st.url)) {
         await new Promise((r) => setTimeout(r, 2500)); // espera os valores carregarem
+        const adicionais = await marcarAdicionais(page, d);
+        await page.waitForNetworkIdle({ idleTime: 800, timeout: 8000 }).catch(() => {});
+        etapas.push({ momento: "adicionais", adicionais });
         const fim = await estado(page);
         const ck = (await page.cookies()).filter((c) => /proposta|adesao|seller/i.test(c.name)).map((c) => ({ nome: c.name, valor: c.value }));
         const propostaId = (ck.find((c) => c.nome === "loovi-proposta-id") || {}).valor || null;
         etapas.push({ ...fim, campos: undefined });
-        return { ok: true, proposta_url: fim.url, proposta_id: propostaId, texto: fim.texto, cookies: ck, vendedor: vend, etapas };
+        const link = propostaId ? `${new URL(link0).origin}/cotacao/proposta/cliente/${propostaId}?v=novo` : null;
+        return { ok: true, proposta_url: link || fim.url, proposta_id: propostaId, mensalidade: await mensalidade(page), texto: fim.texto, cookies: ck, vendedor: vend, etapas };
       }
       if (/veiculo-nao-aceito|\/erro/.test(st.url)) return { ok: false, erro: /veiculo-nao-aceito/.test(st.url) ? "veículo não aceito" : "a Loovi mostrou erro", texto: st.texto, etapas: [...etapas, st] };
       const preenchidos = await preencher(page, d);
