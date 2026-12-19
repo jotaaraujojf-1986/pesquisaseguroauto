@@ -130,9 +130,10 @@ async function robo(link, d) {
       if (/\/proposta/.test(st.url) && !/demo/.test(st.url)) {
         await new Promise((r) => setTimeout(r, 2500)); // espera os valores carregarem
         const fim = await estado(page);
-        const ck = (await page.cookies()).filter((c) => /proposta|adesao|seller/i.test(c.name)).map((c) => c.name);
+        const ck = (await page.cookies()).filter((c) => /proposta|adesao|seller/i.test(c.name)).map((c) => ({ nome: c.name, valor: c.value }));
+        const propostaId = (ck.find((c) => c.nome === "loovi-proposta-id") || {}).valor || null;
         etapas.push({ ...fim, campos: undefined });
-        return { ok: true, proposta_url: fim.url, texto: fim.texto, cookies: ck, vendedor: vend, etapas };
+        return { ok: true, proposta_url: fim.url, proposta_id: propostaId, texto: fim.texto, cookies: ck, vendedor: vend, etapas };
       }
       if (/veiculo-nao-aceito|\/erro/.test(st.url)) return { ok: false, erro: /veiculo-nao-aceito/.test(st.url) ? "veículo não aceito" : "a Loovi mostrou erro", texto: st.texto, etapas: [...etapas, st] };
       const preenchidos = await preencher(page, d);
