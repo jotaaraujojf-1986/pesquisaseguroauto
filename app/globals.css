@@ -970,3 +970,5 @@ body.ar-fit .ar-vazia{min-height:0;overflow:hidden}
 .cal-q.rmk{background:var(--muted,#8a8f98);color:#fff}
 .legend .lg-q{background:var(--gold)} .legend .lg-n{background:var(--accent)} .legend .lg-a{background:var(--bad)} .legend .lg-r{background:var(--muted,#8a8f98)}
 @media (max-width:480px){ .cal{gap:4px} .cal-d{min-height:40px;border-radius:8px} .cal-n{font-size:13px} .cal-q{min-width:18px;height:17px;font-size:11px;padding:0 4px} }
+
+.ar-img{display:block;max-width:100%;max-height:340px;border-radius:10px;margin:6px 0}

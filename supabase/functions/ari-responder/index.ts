@@ -54,6 +54,40 @@ async function consultarVeiculo(marca: string, modelo: string) {
   return { restrito: rest.length > 0, modelos_restritos_parecidos: rest, diferenciado: dif.length > 0, linha_tabela_diferenciados: dif };
 }
 
+// imagens e PDFs do cliente: baixados da Meta e entregues ao Claude no lugar da marca [[anexo:N]]
+const MIME_IMG = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+async function baixarMidia(mediaId: string): Promise<any | null> {
+  const tk = Deno.env.get("WA_TOKEN");
+  if (!tk) return null;
+  try {
+    const r1 = await fetch(`https://graph.facebook.com/v23.0/${mediaId}`, { headers: { Authorization: `Bearer ${tk}` } });
+    const info = await r1.json().catch(() => ({}));
+    if (!r1.ok || !info?.url) return null;
+    const mime = String(info.mime_type || "").split(";")[0].trim();
+    const pdf = mime === "application/pdf";
+    if (!pdf && !MIME_IMG.includes(mime)) return null;
+    if (Number(info.file_size || 0) > (pdf ? 8 : 5) * 1024 * 1024) return null;
+    const r2 = await fetch(info.url, { headers: { Authorization: `Bearer ${tk}` } });
+    if (!r2.ok) return null;
+    const bytes = new Uint8Array(await r2.arrayBuffer());
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    const data = btoa(bin);
+    return pdf ? { type: "document", source: { type: "base64", media_type: "application/pdf", data } }
+      : { type: "image", source: { type: "base64", media_type: mime, data } };
+  } catch (_) { return null; }
+}
+function comAnexos(texto: string, anexos: any[] | undefined) {
+  if (!anexos?.length || !texto.includes("[[anexo:")) return texto;
+  const blocos: any[] = [];
+  for (const parte of texto.split(/(\[\[anexo:\d+\]\])/)) {
+    const m = parte.match(/^\[\[anexo:(\d+)\]\]$/);
+    if (m && anexos[+m[1]]) blocos.push(anexos[+m[1]]);
+    else if (parte.trim()) blocos.push({ type: "text", text: parte });
+  }
+  return blocos.length ? blocos : texto;
+}
+
 // junta mensagens seguidas do mesmo lado (a API exige alternância)
 function alternar(lista: { role: string; content: string }[]) {
   const out: { role: string; content: string }[] = [];
@@ -201,7 +235,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
         (!ag.aberto && cfg.msg_fora ? `\nFora do horário, avise o próximo passo com esta mensagem (pode adaptar o tom): ${String(cfg.msg_fora).replace(/\{proximo\}/g, ag.proximo)}` : "");
     })() + extraSistema },
   ];
-  const msgs: any[] = conversa.map((m) => ({ role: m.role, content: m.content }));
+  const msgs: any[] = conversa.map((m) => ({ role: m.role, content: m.role === "user" ? comAnexos(m.content, cfg.anexos) : m.content }));
   const eventos: any[] = [], efeitos: any[] = [];
   const uso = { entrada: 0, cache: 0, cacheGrava: 0, saida: 0 };
   let linkEnviado = false, final = "", buscas = 0, cortada = true;
@@ -321,7 +355,7 @@ Deno.serve(async (req) => {
     srv.from("ari_ajustes").select("instrucoes, modelo, horarios, folgas, msg_fora, ligado, digitando_s").eq("id", 1).single(),
     srv.from("config").select("loovi_link").eq("id", 1).single(),
   ]);
-  const cfg = { instrucoes: aj?.instrucoes, horarios: aj?.horarios, folgas: aj?.folgas, msg_fora: aj?.msg_fora, loovi_link: cf?.loovi_link };
+  const cfg: any = { instrucoes: aj?.instrucoes, horarios: aj?.horarios, folgas: aj?.folgas, msg_fora: aj?.msg_fora, loovi_link: cf?.loovi_link };
   if (!cfg.instrucoes) return json({ erro: "As instruções do Ari estão vazias. Preencha em Ajustes." }, 400);
   const valido = (m: string) => m === "auto" || !!MODELOS[m];
   const modelo = valido(corpo.modelo) ? corpo.modelo : (valido(aj?.modelo) ? aj!.modelo : "auto");
@@ -351,8 +385,26 @@ Deno.serve(async (req) => {
   if (ct.estado !== "ativo") return json({ ok: true, pulou: ct.estado });
 
   const { data: hist } = await srv.from("ari_mensagens").select("autor, tipo, texto, extra, criado_em, wa_msg_id").eq("contato_id", ct.id).order("criado_em", { ascending: false }).limit(60);
-  const lista = (hist || []).reverse().filter((m) => m.autor !== "sistema").map((m) => {
+  const crono = (hist || []).reverse();
+  // o Ari vê só as imagens/PDFs mais recentes (até 3, entre as últimas 12 mensagens), para não pagar de novo por imagens antigas
+  const anexos: any[] = [];
+  const recentes = new Set<any>();
+  for (const m of [...crono].reverse().slice(0, 12)) if (m.autor === "cliente" && m.extra?.media_id && recentes.size < 3) recentes.add(m);
+  const marca = new Map<any, string>();
+  for (const m of recentes) {
+    const bloco = real ? await baixarMidia(m.extra.media_id) : null;
+    if (bloco) { marca.set(m, `[[anexo:${anexos.length}]]`); anexos.push(bloco); } else marca.set(m, "");
+  }
+  cfg.anexos = anexos;
+  const lista = crono.filter((m) => m.autor !== "sistema").map((m) => {
     if (m.autor === "cliente") {
+      if (m.extra?.media_id) {
+        const oque = m.tipo === "imagem" ? "uma imagem" : "um documento";
+        const leg = m.extra.legenda ? ` com a legenda: "${m.extra.legenda}"` : "";
+        if (marca.get(m)) return { role: "user", content: `[O cliente mandou ${oque}${leg}:]\n${marca.get(m)}` };
+        if (recentes.has(m)) return { role: "user", content: `[O cliente mandou ${oque}${leg}, mas não deu para abrir (formato não suportado ou arquivo grande). Peça com gentileza para mandar um print ou escrever a informação.]` };
+        return { role: "user", content: `[O cliente mandou ${oque}${leg} antes nesta conversa. Use o que você já respondeu sobre ela.]` };
+      }
       if (m.tipo === "audio") return { role: "user", content: "[O cliente mandou um áudio, que você não consegue ouvir. Peça com gentileza para ele escrever.]" };
       if (m.tipo === "imagem" || (m.tipo === "outro" && /^(📄|🎬)/.test(m.texto || ""))) return { role: "user", content: `[O cliente mandou um arquivo (${m.texto}), que você não consegue ver. Se for importante, diga que o Jota vai olhar.]` };
       return { role: "user", content: m.texto || "" };

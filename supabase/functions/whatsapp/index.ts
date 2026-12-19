@@ -115,8 +115,11 @@ async function receber(valor: any) {
       ct = data; novo = true;
     }
     const { tipo, texto } = conteudoMsg(m);
+    // imagem ou documento: guarda o id da mídia na Meta para o Ari poder ver
+    const midia = m.type === "image" ? m.image : m.type === "document" ? m.document : null;
+    const extra = midia?.id ? { media_id: String(midia.id), mime: String(midia.mime_type || ""), legenda: String(midia.caption || "").slice(0, 500) } : null;
     const { data: msg, error: e2 } = await srv.from("ari_mensagens").insert({
-      contato_id: ct.id, wa_msg_id: m.id, direcao: "in", autor: "cliente", tipo, texto: texto.slice(0, 4000), status: "recebida",
+      contato_id: ct.id, wa_msg_id: m.id, direcao: "in", autor: "cliente", tipo, texto: texto.slice(0, 4000), status: "recebida", extra,
       criado_em: m.timestamp ? new Date(Number(m.timestamp) * 1000).toISOString() : agora,
     }).select("id").single();
     if (e2) { if (!/duplicate|unique/i.test(e2.message)) console.error("mensagem", e2.message); continue; } // a Meta reenvia: ignora repetida
@@ -310,6 +313,22 @@ Deno.serve(async (req) => {
   const { data: admin } = await usr.rpc("is_admin");
   if (admin !== true) return json({ erro: "Sem permissão." }, 403);
   const b = await req.json().catch(() => ({}));
+  if (b.acao === "midia") {
+    const { data: msg } = await srv.from("ari_mensagens").select("extra").eq("id", String(b.mensagem_id || "")).maybeSingle();
+    const mid = msg?.extra?.media_id;
+    if (!mid) return json({ erro: "Esta mensagem não tem arquivo." }, 404);
+    if (!conectado()) return json({ erro: "WhatsApp não conectado." }, 409);
+    const r1 = await fetch(`${GRAPH}/${mid}`, { headers: { Authorization: `Bearer ${env("WA_TOKEN")}` } });
+    const info = await r1.json().catch(() => ({}));
+    if (!r1.ok || !info?.url) return json({ erro: "A Meta não devolveu o arquivo (ele fica disponível por 30 dias)." }, 410);
+    if (Number(info.file_size || 0) > 15 * 1024 * 1024) return json({ erro: "Arquivo grande demais para abrir aqui." }, 413);
+    const r2 = await fetch(info.url, { headers: { Authorization: `Bearer ${env("WA_TOKEN")}` } });
+    if (!r2.ok) return json({ erro: "Não foi possível baixar o arquivo." }, 502);
+    const bytes = new Uint8Array(await r2.arrayBuffer());
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return json({ mime: String(info.mime_type || "application/octet-stream").split(";")[0], data: btoa(bin) });
+  }
   if (b.acao === "rmk_status") {
     const { data: aj } = await srv.from("ari_ajustes").select("rmk_pausado, rmk_pausa_motivo, rmk_modelo, rmk_lote").eq("id", 1).single();
     return json({ conectado: conectado(), qualidade: conectado() ? await qualidadeNumero() : "", ...aj });
