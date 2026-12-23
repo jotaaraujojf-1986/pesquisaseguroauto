@@ -149,6 +149,29 @@ function comAnexos(texto: string, anexos: any[] | undefined) {
   return blocos.length ? blocos : texto;
 }
 
+// tira o nome do cliente usado como chamamento ("Entendo, Carla. ...") quando ele já apareceu nas últimas respostas do Ari
+function semNomeRepetido(texto: string, nome: string | null, anteriores: string[]) {
+  const n = String(nome || "").trim().split(/\s+/)[0];
+  if (n.length < 2 || !texto) return texto;
+  const e = n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (!anteriores.some((t) => new RegExp("(^|[^\\p{L}])" + e + "(?![\\p{L}])", "iu").test(t || ""))) return texto;
+  return texto
+    .replace(new RegExp(",[ ]+" + e + "(?=[ ]*([,.!?;:]|\\n|$))", "giu"), "")
+    .replace(new RegExp("(^|\\n|[.!?][ ]+)" + e + ",[ ]+(\\p{L})", "giu"), (_m, a, l) => a + l.toUpperCase());
+}
+
+// O horário das mensagens do cliente vem de outro relógio (Meta ou computador do teste). Se uma mensagem
+// nova ficar com horário anterior ao da última resposta do Ari, que não a considerou, ela volta para depois da resposta.
+function reordenar(crono: any[]) {
+  let fim = -1;
+  crono.forEach((m, i) => { if (m.autor === "ari" && m.extra?.ate) fim = i; });
+  if (fim < 0) return crono;
+  const ate = crono.findIndex((m) => m.id === crono[fim].extra.ate);
+  if (ate < 0) return crono;
+  const tardia = (m: any, i: number) => i > ate && i < fim && m.autor === "cliente";
+  return [...crono.slice(0, fim + 1).filter((m, i) => !tardia(m, i)), ...crono.slice(0, fim + 1).filter(tardia), ...crono.slice(fim + 1)];
+}
+
 // junta mensagens seguidas do mesmo lado (a API exige alternância)
 function alternar(lista: { role: string; content: string }[]) {
   const out: { role: string; content: string }[] = [];
@@ -468,8 +491,15 @@ Deno.serve(async (req) => {
   if (real && !aj?.ligado) return json({ ok: true, pulou: "desligado" });
   if (ct.estado !== "ativo") return json({ ok: true, pulou: ct.estado });
 
-  const { data: hist } = await srv.from("ari_mensagens").select("autor, tipo, texto, extra, criado_em, wa_msg_id").eq("contato_id", ct.id).order("criado_em", { ascending: false }).limit(60);
-  const crono = (hist || []).reverse();
+  const { data: hist } = await srv.from("ari_mensagens").select("id, autor, tipo, texto, extra, criado_em, wa_msg_id").eq("contato_id", ct.id).order("criado_em", { ascending: false }).limit(60);
+  const crono = reordenar((hist || []).reverse());
+  const vistas = new Set(crono.map((m: any) => m.id));
+  const ultimaVista = [...crono].reverse().find((m: any) => m.autor === "cliente")?.id || null;
+  // cliente real escreveu de novo enquanto o Ari pensava? A mensagem nova já vai gerar uma resposta que considera tudo
+  const chegouOutra = async () => {
+    const { data } = await srv.from("ari_mensagens").select("id").eq("contato_id", ct.id).eq("autor", "cliente").order("criado_em", { ascending: false }).limit(5);
+    return (data || []).some((m: any) => !vistas.has(m.id));
+  };
   // o Ari vê só as imagens/PDFs mais recentes (até 3, entre as últimas 12 mensagens), para não pagar de novo por imagens antigas
   const anexos: any[] = [];
   const recentes = new Set<any>();
@@ -518,8 +548,15 @@ Deno.serve(async (req) => {
     (!ariJaFalou && doJota ? "\nEsta é a sua primeira mensagem nesta conversa: apresente-se como assistente virtual do Jota." : "");
   const r: any = await gerarAuto(chave, conversa, modelo, cfg, extra);
   if (r.erro) return json(r, 502);
+  const descartar = async () => {
+    await srv.from("ari_uso").insert({ origem: "whatsapp", contato_id: ct.id, modelo: r.modelo, tokens_entrada: r.uso.entrada + r.uso.cacheGrava, tokens_cache: r.uso.cache, tokens_saida: r.uso.saida, custo_usd: r.uso.custo_usd.toFixed(5) });
+    return json({ ok: true, pulou: "chegou outra mensagem" });
+  };
+  if (real && await chegouOutra()) return await descartar();
   garantirApresentacao(r, ariJaFalou);
-  r.texto = mascararCpf(r.texto || "", conversa);
+  const ultimasAri = crono.filter((m: any) => m.autor === "ari").slice(-5).map((m: any) => m.texto || "");
+  r.texto = semNomeRepetido(mascararCpf(r.texto || "", conversa), ct.nome, ultimasAri);
+  if (r.imagem) r.imagem = semNomeRepetido(r.imagem, ct.nome, ultimasAri);
   await sugerir(r, conversa[conversa.length - 1].content, ct.id, ct.simulado ? "teste" : "conversa", ct.nome || "Cliente");
 
   // grava as respostas na ordem em que o cliente veria
@@ -537,6 +574,7 @@ Deno.serve(async (req) => {
     if (agoraCt?.estado !== "ativo") return json({ ok: true, pulou: agoraCt?.estado });
     const espera = Math.max(0, Math.min(10, aj?.digitando_s ?? 0)) * 1000;
     if (espera) await new Promise((ok) => setTimeout(ok, espera));
+    if (await chegouOutra()) return await descartar();
     for (const l of linhas) {
       if (l.direcao !== "out") continue;
       const bt = l.extra?.botoes || [];
@@ -552,6 +590,9 @@ Deno.serve(async (req) => {
       else { l.status = "enviada"; l.wa_msg_id = env.id; }
     }
   }
+
+  // guarda até qual mensagem do cliente esta resposta considerou (ver reordenar)
+  if (ultimaVista) for (const l of linhas) if (l.autor === "ari") l.extra = { ...(l.extra || {}), ate: ultimaVista };
 
   const muda: any = { ultima_msg_em: new Date(base + linhas.length * 10).toISOString(), atualizado_em: new Date().toISOString() };
   for (const ef of r.efeitos) {
