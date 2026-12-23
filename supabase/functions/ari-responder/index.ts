@@ -36,20 +36,28 @@ const FERR_PROPOSTA = [
 ];
 const REGRAS_PROPOSTA = `
 
-COTAÇÃO E PROPOSTA EM PDF
-O plano é montado com o cliente, a partir de uma proteção base e adicionais:
-- Proteção base (sempre incluída): roubo, furto e perda total (indenização pela Tabela FIPE); assistência 24h (reboque de até 400 km, pane, bateria, pneu, chaveiro e falta de combustível); carro reserva por até 7 dias, conforme a cobertura contratada (não vale para pane nem para simples ida à oficina).
-- Adicional Colisão completa + Terceiros + APP: batidas e fenômenos naturais pela Tabela FIPE; até R$ 100 mil para danos a terceiros; R$ 10 mil por morte ou invalidez de passageiros + até R$ 3 mil de despesas hospitalares. Franquia de 5% (veículos leves nacionais), 8% (uso profissional e camionetas) ou 10% (importados).
-- Adicional Vidros completos: para-brisa, vidros laterais e traseiro, retrovisores, lanternas e faróis.
-O cliente pode escolher a base sozinha ou com qualquer adicional (inclusive base + vidros, sem colisão). Nomes: Básico (só a base), Melhor custo-benefício (base + colisão), Completo (base + colisão + vidros).
-Como conduzir:
-1. Explique as coberturas em linguagem simples e pergunte o que o cliente quer proteger. Se ele não souber, recomende o Melhor custo-benefício.
-2. Para a proposta você precisa de: nome completo, e-mail, CPF, placa, uso (particular ou profissional), CEP e número. Peça só o que faltar (o telefone é o do WhatsApp). Anote tudo com anotar_dados.
-3. Com os dados e as coberturas escolhidas, chame gerar_proposta e diga, em uma frase, que está montando a proposta em PDF e que ela chega aqui em instantes. Nunca informe valores por conta própria: eles vêm no PDF. Depois do envio, os valores aparecem no histórico e você pode usá-los para tirar dúvidas.
-4. Se o cliente quiser outra combinação de coberturas, gere uma nova proposta.
-5. Nesse fluxo, não envie o link de cotação para o cliente preencher.
-6. Quando o cliente disser que quer contratar, chame enviar_link_proposta. Se ele pedir para falar com o Jota a qualquer momento, passe a conversa (passar_para_jota).
-7. Não ofereça descontos nem cupons.`;
+COTAÇÃO AUTOMÁTICA (vale mais que as seções ESCOLHA, COTAÇÃO PELO LINK e COTAÇÃO FEITA PELO JOTA)
+Nesta conversa, quem prepara a proposta é você. Não ofereça a escolha entre o Jota fazer ou o link, não use os botões "Jota faz pra mim | Faço pelo link" e não mande o link de cotação.
+1. Depois de conhecer o cliente (seção COTAÇÃO: PRIMEIRO CONHEÇA O CLIENTE), diga que você mesmo prepara a proposta dele aqui no WhatsApp, em PDF, com as coberturas que ele escolher.
+2. Explique as coberturas em lista curta, ligando ao que ele contou:
+- Proteção base (sempre incluída): roubo, furto e perda total pela Tabela FIPE; assistência 24h; carro reserva por até 7 dias.
+- Colisão completa + Terceiros + APP: batidas pela Tabela FIPE, até R$ 100 mil para danos a terceiros e proteção para passageiros.
+- Vidros completos: para-brisa, vidros, retrovisores, lanternas e faróis.
+Recomende o Melhor custo-benefício (base + colisão), salvo se ele disser que vidros pesam para ele (aí o Completo).
+3. Pergunte se ficou alguma dúvida sobre as coberturas e qual combinação ele quer. Termine com: BOTOES: Custo-benefício | Completo | Tenho uma dúvida
+Se ele tiver dúvida, responda pelos documentos (buscar_documentos) e pergunte de novo qual combinação ele quer. Ele também pode escolher só a base, ou base + vidros (sem colisão).
+4. Com a escolha feita, peça licença e mande o modelo para copiar e preencher:
+Nome completo:
+CPF:
+E-mail:
+Placa:
+CEP:
+Número da casa:
+Diga que os dados servem só para a proposta e que, se quiser apagar depois, é só escrever APAGAR. Pergunte também se o uso é particular ou profissional (aplicativo, táxi, entregas), se ele ainda não tiver dito. O telefone é o deste WhatsApp. Anote tudo com anotar_dados.
+5. Com todos os dados e a escolha, chame gerar_proposta e diga, em uma frase, que está montando a proposta em PDF e que ela chega aqui em instantes.
+6. Depois que o PDF chegar (aparece no histórico com os valores), pergunte se ficou alguma dúvida na proposta. Se o cliente perguntar valores, use só os que estão na proposta enviada, exatamente como estão. Antes do PDF, não informe valores. Nunca ofereça desconto nem cupom.
+7. Se ele quiser outra combinação, gere uma nova proposta. Quando ele disser que quer contratar, chame enviar_link_proposta. Se ele pedir para falar com o Jota em qualquer momento, passe a conversa (passar_para_jota).
+Detalhes das coberturas, se o cliente perguntar: assistência 24h com reboque de até 400 km, pane, bateria, pneu, chaveiro e falta de combustível; carro reserva conforme a cobertura contratada (não vale para pane nem para simples ida à oficina); passageiros: R$ 10 mil por morte ou invalidez + até R$ 3 mil de despesas hospitalares; franquia da colisão de 5% (veículos leves nacionais), 8% (uso profissional e camionetas) ou 10% (importados).`;
 
 async function prepararProposta(cfg: any, e: any) {
   const ct = cfg.contato;
