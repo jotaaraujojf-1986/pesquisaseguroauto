@@ -33,6 +33,7 @@ const FERRAMENTAS = [
 const FERR_PROPOSTA = [
   { name: "gerar_proposta", description: "Gera a cotação na Loovi e envia ao cliente a proposta em PDF com as coberturas que ele escolheu. Use só quando já tiver nome completo, e-mail, CPF, placa, uso, CEP e número, e o cliente tiver escolhido as coberturas.", input_schema: { type: "object", properties: { colisao: { type: "boolean", description: "incluir Colisão completa + Terceiros + APP" }, vidros: { type: "boolean", description: "incluir Vidros completos" } }, required: ["colisao", "vidros"] } },
   { name: "enviar_planos", description: "Envia ao cliente a imagem com os 4 planos (Básico, Intermediário, Melhor custo-benefício e Completo) e as coberturas de cada um, com a sua legenda.", input_schema: { type: "object", properties: { legenda: { type: "string", description: "legenda curta da imagem (até ~50 palavras), ligada ao que o cliente contou, com a recomendação" } }, required: ["legenda"] } },
+  { name: "enviar_proposta_imagem", description: "Reenvia a última proposta em imagem (as páginas do PDF como fotos). Use só quando o cliente disser que não consegue abrir ou ver o PDF, ou pedir a proposta em imagem.", input_schema: { type: "object", properties: {} } },
   { name: "enviar_link_proposta", description: "Quando o cliente disser que quer contratar/fechar: envia o link oficial da proposta (gerado pelo Jota). Se ainda não existir, avisa o Jota.", input_schema: { type: "object", properties: {} } },
 ];
 // imagem dos planos (pasta public do app) e lista do WhatsApp para a escolha do plano
@@ -68,6 +69,8 @@ Número da casa:
 Diga que os dados servem só para a proposta e que, se quiser apagar depois, é só escrever APAGAR. Pergunte também se o uso é particular ou profissional (aplicativo, táxi, entregas), se ele ainda não tiver dito. O telefone é o deste WhatsApp. Anote tudo com anotar_dados.
 5. Com todos os dados e a escolha, chame gerar_proposta e diga, em uma frase, que está montando a proposta em PDF e que ela chega aqui em instantes.
 6. Depois que o PDF chegar (aparece no histórico com os valores), pergunte se ficou alguma dúvida na proposta. Se o cliente perguntar valores, use só os que estão na proposta enviada, exatamente como estão. Antes do PDF, não informe valores. Nunca ofereça desconto nem cupom.
+A proposta vai somente no PDF: nunca escreva a proposta por extenso na conversa, com lista de coberturas e valores. Se o cliente perguntar um valor, responda só o valor que ele perguntou.
+Se o cliente disser que não consegue abrir ou ver o PDF, chame enviar_proposta_imagem na hora, sem pedir para ele tentar de novo e sem escrever a proposta no texto.
 7. Se ele quiser outra combinação, gere uma nova proposta. Quando ele disser que quer contratar, chame enviar_link_proposta. Se ele pedir para falar com o Jota em qualquer momento, passe a conversa (passar_para_jota).
 Detalhes das coberturas, se o cliente perguntar: assistência 24h com reboque de até 400 km, pane, bateria, pneu, chaveiro e falta de combustível; carro reserva conforme a cobertura contratada (não vale para pane nem para simples ida à oficina); passageiros: R$ 10 mil por morte ou invalidez + até R$ 3 mil de despesas hospitalares; franquia da colisão de 5% (veículos leves nacionais), 8% (uso profissional e camionetas) ou 10% (importados).`;
 
@@ -88,6 +91,31 @@ async function prepararProposta(cfg: any, e: any) {
   await srv.rpc("loovi_proposta_disparar", { p_id: q.id });
   const plano = escolha.colisao && escolha.vidros ? "Completo" : escolha.colisao ? "Melhor custo-benefício" : escolha.vidros ? "Intermediário" : "Básico";
   return { ok: true, plano, texto: `Proposta (${plano}) sendo preparada. Diga ao cliente, em uma frase, que você está montando a proposta em PDF com as coberturas escolhidas e que ela chega aqui em instantes. Não informe valores.` };
+}
+
+// a última proposta em imagem: o app transforma o PDF guardado em uma imagem por página
+const IMAGEM_URL = "https://jotaaraujo.vercel.app/api/proposta-imagem";
+async function propostaEmImagem(contatoId: string): Promise<{ path: string; url: string }[]> {
+  const { data: m } = await srv.from("ari_mensagens").select("extra").eq("contato_id", contatoId).eq("extra->>proposta", "true").order("criado_em", { ascending: false }).limit(1).maybeSingle();
+  const pdf = String(m?.extra?.pdf_path || "");
+  if (!pdf) return [];
+  const st = srv.storage.from("propostas");
+  try {
+    const { data: s } = await st.createSignedUrl(pdf, 120);
+    if (!s?.signedUrl) return [];
+    const r = await fetch(IMAGEM_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: s.signedUrl }), signal: AbortSignal.timeout(35000) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d?.imagens?.length) return [];
+    const out: { path: string; url: string }[] = [];
+    for (const [i, b64] of (d.imagens as string[]).entries()) {
+      const path = pdf.replace(/\.pdf$/, "") + `-${i + 1}.jpg`;
+      const { error } = await st.upload(path, Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)), { contentType: "image/jpeg", upsert: true });
+      const { data: u } = await st.createSignedUrl(path, 3600);
+      if (error || !u?.signedUrl) return [];
+      out.push({ path, url: u.signedUrl });
+    }
+    return out;
+  } catch (_) { return []; }
 }
 
 // Modo automático: o Haiku responde primeiro e chama esta ferramenta quando o caso é difícil;
@@ -323,7 +351,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
   const msgs: any[] = conversa.map((m) => ({ role: m.role, content: m.role === "user" ? comAnexos(m.content, cfg.anexos) : m.content }));
   const eventos: any[] = [], efeitos: any[] = [];
   const uso = { entrada: 0, cache: 0, cacheGrava: 0, saida: 0 };
-  let linkEnviado = false, linkProposta: string | null = null, imagemPlanos: string | null = null, final = "", buscas = 0, cortada = true;
+  let linkEnviado = false, linkProposta: string | null = null, imagemPlanos: string | null = null, imagensProposta: { path: string; url: string }[] = [], final = "", buscas = 0, cortada = true;
 
   for (let rodada = 0; rodada < 6; rodada++) {
     let r: Response;
@@ -378,6 +406,16 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
         imagemPlanos = String(e.legenda || "").trim().slice(0, 900) || "Estes são os planos.";
         saida = "A imagem com os 4 planos vai com a sua legenda, antes do seu texto. Agora escreva só a pergunta (se ficou alguma dúvida e qual plano ele prefere) e termine com a linha LISTA: PLANOS. Não repita os planos no texto.";
         eventos.push({ tipo: "planos", texto: "Enviou a imagem dos planos" });
+      } else if (u.name === "enviar_proposta_imagem") {
+        if (cfg.contato && !imagensProposta.length) imagensProposta = await propostaEmImagem(cfg.contato.id);
+        if (imagensProposta.length) {
+          saida = "As imagens da proposta vão logo depois do seu texto. Escreva só uma frase curta dizendo que está enviando a proposta em imagem e pergunte se agora ele consegue ver. Não escreva coberturas nem valores.";
+          eventos.push({ tipo: "proposta", texto: "Enviou a proposta em imagem" });
+        } else {
+          saida = "Não foi possível enviar em imagem agora. Diga ao cliente que o Jota envia a proposta em imagem por aqui. Continue atendendo (não passe a conversa) e não escreva a proposta no texto.";
+          efeitos.push({ tipo: "avisar", motivo: "cliente não consegue abrir o PDF", resumo: "Cliente não consegue abrir o PDF da proposta e o envio em imagem falhou: envie a proposta em imagem." });
+          eventos.push({ tipo: "avisar", texto: "Proposta em imagem não enviada: Jota avisado" });
+        }
       } else if (u.name === "enviar_link_proposta") {
         const crmId = cfg.contato?.crm_id;
         const { data: c } = crmId ? await srv.from("crm").select("proposta_link").eq("id", crmId).maybeSingle() : { data: null };
@@ -436,7 +474,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
   if (linkProposta) corpoTxt = corpoTxt.split(linkProposta).join("");
   corpoTxt = corpoTxt.trim();
   const custo = (uso.entrada * preco.entrada + uso.cache * preco.cacheLe + uso.cacheGrava * preco.cacheGrava + uso.saida * preco.saida) / 1e6;
-  return { texto: corpoTxt, bruto: final, botoes: lista ? [] : botoes, lista, imagem: imagemPlanos, link: linkProposta || (linkEnviado ? cfg.loovi_link : null), eventos, efeitos, modelo, buscas, cortada, uso: { ...uso, custo_usd: custo } };
+  return { texto: corpoTxt, bruto: final, botoes: lista ? [] : botoes, lista, imagem: imagemPlanos, imagensProposta, link: linkProposta || (linkEnviado ? cfg.loovi_link : null), eventos, efeitos, modelo, buscas, cortada, uso: { ...uso, custo_usd: custo } };
 }
 
 Deno.serve(async (req) => {
@@ -531,6 +569,7 @@ Deno.serve(async (req) => {
       return { role: "user", content: m.texto || "" };
     }
     if (m.autor === "jota") return { role: "assistant", content: "[Mensagem do Jota, escrita por ele] " + (m.texto || "") };
+    if (m.extra?.img_path) return { role: "assistant", content: "[Você enviou a proposta em imagem: " + (m.texto || "") + "]" };
     if (m.extra?.imagem) return { role: "assistant", content: "[Você enviou a imagem dos 4 planos, com a legenda:] " + (m.texto || "") };
     const bt = m.extra?.lista ? "\nLISTA: PLANOS" : m.extra?.botoes?.length ? "\nBOTOES: " + m.extra.botoes.join(" | ") : "";
     return { role: "assistant", content: (m.texto || "") + bt };
@@ -566,6 +605,7 @@ Deno.serve(async (req) => {
   if (r.imagem) add({ direcao: "out", autor: "ari", tipo: "imagem", texto: r.imagem, status: "simulada", extra: { imagem: PLANOS_IMG } });
   if (r.texto) add({ direcao: "out", autor: "ari", tipo: "texto", texto: r.texto, status: "simulada", extra: { botoes: r.botoes, ...(r.lista ? { lista: PLANOS_LISTA } : {}), eventos: r.eventos, modelo: r.modelo, custo_usd: r.uso.custo_usd } });
   else if (r.eventos.length) add({ direcao: "int", autor: "sistema", tipo: "outro", texto: "O Ari consultou: " + r.eventos.map((e: any) => e.texto).join(" · "), status: "interna", extra: { eventos: r.eventos } });
+  (r.imagensProposta || []).forEach((x: any, i: number, t: any[]) => add({ direcao: "out", autor: "ari", tipo: "imagem", texto: `Proposta, página ${i + 1} de ${t.length}`, status: "simulada", extra: { img_path: x.path } }));
   if (r.link) add({ direcao: "out", autor: "ari", tipo: "texto", texto: r.link, status: "simulada", extra: { link: true } });
 
   if (real) {
@@ -578,7 +618,9 @@ Deno.serve(async (req) => {
     for (const l of linhas) {
       if (l.direcao !== "out") continue;
       const bt = l.extra?.botoes || [];
-      const conteudo = l.extra?.imagem
+      const conteudo = l.extra?.img_path
+        ? { type: "image", image: { link: r.imagensProposta.find((x: any) => x.path === l.extra.img_path)?.url, caption: l.texto } }
+        : l.extra?.imagem
         ? { type: "image", image: { link: l.extra.imagem, caption: String(l.texto || "").slice(0, 1024) } }
         : l.extra?.lista
         ? { type: "interactive", interactive: { type: "list", body: { text: String(l.texto).slice(0, 1024) }, action: { button: "Escolher plano", sections: [{ title: "Planos", rows: l.extra.lista }] } } }

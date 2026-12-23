@@ -35,7 +35,7 @@ const cabecalhos = [
 const nextConfig = {
   reactStrictMode: false,
   // robô de cotação (navegador sem tela) roda só no servidor
-  serverExternalPackages: ["@sparticuz/chromium", "puppeteer-core"],
+  serverExternalPackages: ["@sparticuz/chromium", "puppeteer-core", "@napi-rs/canvas"],
   outputFileTracingIncludes: { "/api/loovi-cotacao": ["./node_modules/@sparticuz/chromium/bin/**"] },
   poweredByHeader: false,
   async headers() {
