@@ -45,6 +45,14 @@ const PLANOS_LISTA = [
   { id: "p_comp", title: "Completo", description: "Tudo, inclusive vidros" },
   { id: "p_duvida", title: "Tenho uma dúvida", description: "Quero entender melhor antes" },
 ];
+// vai logo depois do link para contratar, uma vez por conversa (texto aprovado pelo Jota)
+const POS_LINK = `Depois do pagamento, você vai receber uma confirmação da Loovi por e-mail, SMS ou WhatsApp, com a orientação para baixar o aplicativo (Android ou iPhone).
+
+Por lá, você envia os documentos e as fotos do veículo para a vistoria.
+
+*Importante:* o seu seguro só fica ativo depois que tudo for aprovado.
+
+Quando concluir o pagamento, me avise por aqui que eu te oriento nos próximos passos.`;
 const REGRAS_PROPOSTA = `
 
 COTAÇÃO AUTOMÁTICA (vale mais que as seções ESCOLHA, COTAÇÃO PELO LINK e COTAÇÃO FEITA PELO JOTA)
@@ -419,7 +427,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
       } else if (u.name === "enviar_link_proposta") {
         const crmId = cfg.contato?.crm_id;
         const { data: c } = crmId ? await srv.from("crm").select("proposta_link").eq("id", crmId).maybeSingle() : { data: null };
-        if (c?.proposta_link) { saida = { link: c.proposta_link, instrucao: "O link vai numa mensagem separada logo depois da sua. Diga em uma frase que é o link oficial da Loovi para contratar." }; linkProposta = c.proposta_link; eventos.push({ tipo: "link", texto: "Link da proposta enviado" }); }
+        if (c?.proposta_link) { saida = { link: c.proposta_link, instrucao: "O link vai numa mensagem separada logo depois da sua. Diga em uma frase que é o link oficial da Loovi para contratar. Depois do link, o sistema envia sozinho a explicação do que acontece após o pagamento: não escreva essa parte." }; linkProposta = c.proposta_link; eventos.push({ tipo: "link", texto: "Link da proposta enviado" }); }
         else {
           saida = "O link oficial ainda não está pronto. Diga ao cliente que o Jota envia o link para contratar em instantes. Continue atendendo (não passe a conversa).";
           efeitos.push({ tipo: "avisar", motivo: "cliente quer contratar", resumo: "Cliente quer contratar: gere o link da proposta no Escritório Virtual, cole no card do lead e envie." });
@@ -474,7 +482,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
   if (linkProposta) corpoTxt = corpoTxt.split(linkProposta).join("");
   corpoTxt = corpoTxt.trim();
   const custo = (uso.entrada * preco.entrada + uso.cache * preco.cacheLe + uso.cacheGrava * preco.cacheGrava + uso.saida * preco.saida) / 1e6;
-  return { texto: corpoTxt, bruto: final, botoes: lista ? [] : botoes, lista, imagem: imagemPlanos, imagensProposta, link: linkProposta || (linkEnviado ? cfg.loovi_link : null), eventos, efeitos, modelo, buscas, cortada, uso: { ...uso, custo_usd: custo } };
+  return { texto: corpoTxt, bruto: final, botoes: lista ? [] : botoes, lista, imagem: imagemPlanos, imagensProposta, link: linkProposta || (linkEnviado ? cfg.loovi_link : null), posLink: !!linkProposta, eventos, efeitos, modelo, buscas, cortada, uso: { ...uso, custo_usd: custo } };
 }
 
 Deno.serve(async (req) => {
@@ -607,6 +615,7 @@ Deno.serve(async (req) => {
   else if (r.eventos.length) add({ direcao: "int", autor: "sistema", tipo: "outro", texto: "O Ari consultou: " + r.eventos.map((e: any) => e.texto).join(" · "), status: "interna", extra: { eventos: r.eventos } });
   (r.imagensProposta || []).forEach((x: any, i: number, t: any[]) => add({ direcao: "out", autor: "ari", tipo: "imagem", texto: `Proposta, página ${i + 1} de ${t.length}`, status: "simulada", extra: { img_path: x.path } }));
   if (r.link) add({ direcao: "out", autor: "ari", tipo: "texto", texto: r.link, status: "simulada", extra: { link: true } });
+  if (r.posLink && !crono.some((m: any) => m.extra?.pos_link)) add({ direcao: "out", autor: "ari", tipo: "texto", texto: POS_LINK, status: "simulada", extra: { pos_link: true } });
 
   if (real) {
     // o Jota pode ter assumido enquanto o Ari pensava
@@ -617,6 +626,8 @@ Deno.serve(async (req) => {
     if (await chegouOutra()) return await descartar();
     for (const l of linhas) {
       if (l.direcao !== "out") continue;
+      // o link não saiu: a explicação sobre o pagamento também não vai
+      if (l.extra?.pos_link && linhas.some((x) => x.extra?.link && x.status === "erro")) { l.status = "erro"; l.erro = "Não enviada: o link para contratar não saiu."; delete l.extra.pos_link; continue; }
       const bt = l.extra?.botoes || [];
       const conteudo = l.extra?.img_path
         ? { type: "image", image: { link: r.imagensProposta.find((x: any) => x.path === l.extra.img_path)?.url, caption: l.texto } }
