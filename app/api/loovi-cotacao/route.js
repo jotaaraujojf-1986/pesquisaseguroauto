@@ -6,7 +6,7 @@ import puppeteer from "puppeteer-core";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 100;
 
 const URL_SB = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
@@ -120,6 +120,63 @@ async function avancar(page) {
   return false;
 }
 
+/* ---------- link para contratar (tela de pagamento da Loovi, já com as coberturas escolhidas) ---------- */
+const espera = (ms) => new Promise((r) => setTimeout(r, ms));
+// marca ou desmarca um adicional na tela da proposta
+async function marcar(page, chave, re, quer) {
+  const estava = await page.evaluate((re, chave) => {
+    const r = new RegExp(re, "i");
+    const folhas = [...document.querySelectorAll("body *")].filter((e) => r.test(e.textContent || "") && ![...e.children].some((c) => r.test(c.textContent || "")));
+    for (const f of folhas) {
+      let el = f;
+      for (let i = 0; i < 7 && el; i++, el = el.parentElement) {
+        const c = el.querySelector("[role=checkbox],[role=switch],input[type=checkbox]");
+        if (!c) continue;
+        c.setAttribute("data-robo", chave);
+        return c.matches("input") ? c.checked : c.getAttribute("aria-checked") === "true";
+      }
+    }
+    return null;
+  }, re, chave);
+  if (estava === null) return false;
+  if (estava !== quer) { await page.click(`[data-robo="${chave}"]`); await espera(1200); }
+  return page.evaluate((chave, quer) => { const c = document.querySelector(`[data-robo="${chave}"]`); return !!c && (c.matches("input") ? c.checked : c.getAttribute("aria-checked") === "true") === quer; }, chave, quer);
+}
+// o link só vale se a tela de pagamento mostrar as mesmas coberturas e os mesmos valores do PDF
+function conferirCheckout(t, e, c, ativacao) {
+  const valor = (re) => { const x = t.match(re); return x ? num(x[1]) : null; };
+  const resumo = (t.split(/Resumo da contrata[cç][aã]o/i)[1] || "").split(/Resumo da compra/i)[0];
+  if (!resumo) return "não achei o resumo da contratação";
+  if (/Colis[aã]o/i.test(resumo) !== e.colisao) return "a colisão ficou diferente do escolhido";
+  if (/Vidros/i.test(resumo) !== e.vidros) return "os vidros ficaram diferentes do escolhido";
+  const compra = t.split(/Resumo da compra/i)[1] || "";
+  t = compra;
+  if (valor(/Mensalidade\s*R\$\s*([\d.]+,\d{2})/i) !== c.mensal) return "a mensalidade ficou diferente do PDF";
+  if (valor(/ativa[cç][aã]o\s*R\$\s*([\d.]+,\d{2})/i) !== ativacao) return "a ativação ficou diferente do PDF";
+  if (valor(/Total:?\s*R\$\s*([\d.]+,\d{2})/i) !== c.primeiro) return "o total ficou diferente do PDF";
+  return "";
+}
+// marca as coberturas, clica em Contratar e para na tela de pagamento: nada é aceito, preenchido nem pago aqui
+async function linkContratar(page, d, valores) {
+  const e = { colisao: !!d.colisao, vidros: !!d.vidros };
+  try {
+    if (!(await marcar(page, "colisao", "Colis[aã]o \\+ Terceiros", e.colisao))) return { erro: "não consegui marcar a colisão" };
+    if (!(await marcar(page, "vidros", "Vidros completos", e.vidros))) return { erro: "não consegui marcar os vidros" };
+    const achou = await page.evaluate(() => {
+      const b = [...document.querySelectorAll("button, a")].find((x) => { const r = x.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !x.disabled && /^\s*contratar\s*$/i.test(x.innerText || ""); });
+      if (b) b.setAttribute("data-robo", "contratar");
+      return !!b;
+    });
+    if (!achou) return { erro: "não achei o botão Contratar" };
+    await page.click('[data-robo="contratar"]');
+    await page.waitForFunction(() => /\/checkout\/[\w.-]{20,}/.test(location.pathname) && /Resumo da compra[\s\S]*Total/i.test(document.body.innerText), { timeout: 20000 });
+    await espera(800);
+    const { texto, url } = await page.evaluate(() => ({ texto: document.body.innerText, url: location.origin + location.pathname }));
+    const difere = conferirCheckout(texto, e, calcular(valores, e), valores.ativacao);
+    return difere ? { erro: difere } : { url };
+  } catch (err) { return { erro: String(err?.message || err).slice(0, 200) }; }
+}
+
 async function robo(link0, d) {
   const link = link0;
   const etapas = [];
@@ -151,7 +208,9 @@ async function robo(link0, d) {
         const ck = (await page.cookies()).find((c) => c.name === "loovi-proposta-id");
         etapas.push({ url: fim.url, momento: "proposta" });
         if (!valores.base || !valores.ativacao) return { ok: false, erro: "não consegui ler os valores da proposta", texto: fim.texto, etapas };
-        return { ok: true, valores, veiculo: lerVeiculo(fim.texto), proposta_id: ck ? ck.value : null, vendedor: vend, etapas };
+        // se o link falhar, a proposta sai do mesmo jeito e o Jota gera o link no Escritório Virtual
+        const ct = await linkContratar(page, d, valores);
+        return { ok: true, checkout: ct.url || null, checkout_erro: ct.erro || null, valores, veiculo: lerVeiculo(fim.texto), proposta_id: ck ? ck.value : null, vendedor: vend, etapas };
       }
       if (/veiculo-nao-aceito|\/erro/.test(st.url)) return { ok: false, erro: /veiculo-nao-aceito/.test(st.url) ? "veículo não aceito" : "a Loovi mostrou erro", texto: st.texto, etapas: [...etapas, st] };
       const preenchidos = await preencher(page, d);
@@ -284,5 +343,5 @@ export async function POST(req) {
     } catch (err) { r.ok = false; r.erro = "não consegui montar o PDF: " + String(err?.message || err).slice(0, 200); }
   }
   await rpc("loovi_cotacao_salvar", { p_segredo: segredo, p_id: id, p_res: r });
-  return Response.json({ ok: r.ok, erro: r.erro || null, valores: r.valores || null, plano: r.plano || null, calculo: r.calculo || null, veiculo: r.veiculo || null, pdf });
+  return Response.json({ ok: r.ok, erro: r.erro || null, valores: r.valores || null, plano: r.plano || null, calculo: r.calculo || null, veiculo: r.veiculo || null, checkout: r.checkout || null, checkout_erro: r.checkout_erro || null, pdf });
 }

@@ -418,7 +418,7 @@ async function processarProposta(id: string) {
   await gravar({ direcao: "out", autor: "ari", tipo: "outro", texto: `${legenda}\n[${resumo}]`, status: erroEnv ? "erro" : status, erro: erroEnv, wa_msg_id: waMsg, extra: { proposta: true, pdf_path: path, cotacao_id: id, valores: v, calculo: c, plano } });
   await srv.from("ari_contatos").update({ ultima_msg_em: agora, atualizado_em: agora }).eq("id", ct.id);
   if (ct.simulado) {
-    await gravar({ direcao: "int", autor: "sistema", tipo: "outro", texto: `Proposta gerada (${plano}, ${brl(c.mensal)}/mês). Na conexão real, o PDF iria pelo WhatsApp, o lead entraria no Funil e você receberia um aviso para gerar o link no Escritório Virtual.`, status: "interna" });
+    await gravar({ direcao: "int", autor: "sistema", tipo: "outro", texto: `Proposta gerada (${plano}, ${brl(c.mensal)}/mês). Na conexão real, o PDF iria pelo WhatsApp, o lead entraria no Funil com o link para contratar.`, status: "interna" });
     return { ok: true };
   }
   if (erroEnv) {
@@ -427,9 +427,18 @@ async function processarProposta(id: string) {
     return { ok: false, erro: erroEnv };
   }
   const { data: lid } = await srv.rpc("ari_criar_lead", { p_contato: ct.id, p_resumo: resumo, p_temp: "quente" });
-  if (lid) await notaCrm(String(lid), `Ari enviou a proposta em PDF: ${plano}, ${brl(c.mensal)}/mês, ativação ${brl(v.ativacao)}. Gere o link no Escritório Virtual e cole em "Link da proposta".`, { atualizado_em: agora });
-  await gravar({ direcao: "int", autor: "sistema", tipo: "outro", texto: `Proposta enviada (${plano}, ${brl(c.mensal)}/mês). O lead está no Funil: gere o link no Escritório Virtual e cole no card do lead. O Ari continua atendendo.`, status: "interna" });
-  await srv.rpc("notificar", { p_tipo: "ari_quente", p_dados: { contato: ct.id, texto: `${nome}: proposta enviada (${plano}, ${brl(c.mensal)}/mês). Gere o link no Escritório Virtual.` } });
+  // link para contratar já com as coberturas (o robô confere os valores); sem ele, o Jota gera no Escritório Virtual
+  const linkOk = typeof r.checkout === "string" && /^https:\/\/loovi\.com\.br\/checkout\/[\w.-]+$/.test(r.checkout) ? r.checkout : null;
+  let noCard = false;
+  if (lid) {
+    // sempre troca o link anterior: ele é de outra proposta
+    const { error } = await srv.from("crm").update({ proposta_link: linkOk }).eq("id", String(lid));
+    noCard = !!linkOk && !error;
+    await notaCrm(String(lid), `Ari enviou a proposta em PDF: ${plano}, ${brl(c.mensal)}/mês, ativação ${brl(v.ativacao)}. ` + (noCard ? "O link para contratar já está no card." : 'Gere o link no Escritório Virtual e cole em "Link da proposta".'), { atualizado_em: agora });
+  }
+  const falta = r.checkout_erro ? ` (o link automático não saiu: ${String(r.checkout_erro).slice(0, 120)})` : "";
+  await gravar({ direcao: "int", autor: "sistema", tipo: "outro", texto: `Proposta enviada (${plano}, ${brl(c.mensal)}/mês). ${noCard ? "O lead está no Funil e o link para contratar já está no card. O Ari envia quando o cliente quiser fechar." : `O lead está no Funil: gere o link no Escritório Virtual e cole no card do lead${falta}. O Ari continua atendendo.`}`, status: "interna" });
+  await srv.rpc("notificar", { p_tipo: "ari_quente", p_dados: { contato: ct.id, texto: `${nome}: proposta enviada (${plano}, ${brl(c.mensal)}/mês). ${noCard ? "O link para contratar já está no card." : "Gere o link no Escritório Virtual."}` } });
   return { ok: true };
 }
 
