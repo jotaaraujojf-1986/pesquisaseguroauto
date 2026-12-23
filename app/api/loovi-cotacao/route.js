@@ -181,7 +181,7 @@ const EXEC = { nome: "Jonathas Antonio de Araujo", titulo: "Jota Araújo" };
 const telFmt = (t) => { const d = String(t || "").replace(/\D/g, "").replace(/^55(?=\d{10,11}$)/, ""); return d.length === 11 ? `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}` : d.length === 10 ? `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}` : ""; };
 const brl = (v) => "R$ " + Number(v || 0).toFixed(2).replace(".", ",").replace(/\B(?=(\d{3})+(?!\d))/g, ".");
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-function planoNome(e) { return e.colisao && e.vidros ? "Completo" : e.colisao ? "Melhor custo-benefício" : e.vidros ? "Básico + vidros" : "Básico"; }
+function planoNome(e) { return e.colisao && e.vidros ? "Completo" : e.colisao ? "Melhor custo-benefício" : e.vidros ? "Intermediário" : "Básico"; }
 function calcular(v, e) {
   const mensal = Math.round((v.base + (e.colisao ? v.colisao || 0 : 0) + (e.vidros ? v.vidros || 0 : 0)) * 100) / 100;
   return { mensal, primeiro: Math.round((mensal + v.ativacao) * 100) / 100 };

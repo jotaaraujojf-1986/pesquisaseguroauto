@@ -32,20 +32,32 @@ const FERRAMENTAS = [
 // Cotação automática (robô no link de vendas + PDF). Só ficam disponíveis com a chave ligada ou em conversa simulada.
 const FERR_PROPOSTA = [
   { name: "gerar_proposta", description: "Gera a cotação na Loovi e envia ao cliente a proposta em PDF com as coberturas que ele escolheu. Use só quando já tiver nome completo, e-mail, CPF, placa, uso, CEP e número, e o cliente tiver escolhido as coberturas.", input_schema: { type: "object", properties: { colisao: { type: "boolean", description: "incluir Colisão completa + Terceiros + APP" }, vidros: { type: "boolean", description: "incluir Vidros completos" } }, required: ["colisao", "vidros"] } },
+  { name: "enviar_planos", description: "Envia ao cliente a imagem com os 4 planos (Básico, Intermediário, Melhor custo-benefício e Completo) e as coberturas de cada um, com a sua legenda.", input_schema: { type: "object", properties: { legenda: { type: "string", description: "legenda curta da imagem (até ~50 palavras), ligada ao que o cliente contou, com a recomendação" } }, required: ["legenda"] } },
   { name: "enviar_link_proposta", description: "Quando o cliente disser que quer contratar/fechar: envia o link oficial da proposta (gerado pelo Jota). Se ainda não existir, avisa o Jota.", input_schema: { type: "object", properties: {} } },
+];
+// imagem dos planos (pasta public do app) e lista do WhatsApp para a escolha do plano
+const PLANOS_IMG = "https://jotaaraujo.vercel.app/planos-loovi.png";
+const PLANOS_LISTA = [
+  { id: "p_basico", title: "Básico", description: "Roubo, furto, assistência 24h e carro reserva" },
+  { id: "p_inter", title: "Intermediário", description: "Básico + vidros" },
+  { id: "p_cb", title: "Melhor custo-benefício", description: "Básico + colisão, terceiros e APP" },
+  { id: "p_comp", title: "Completo", description: "Tudo, inclusive vidros" },
+  { id: "p_duvida", title: "Tenho uma dúvida", description: "Quero entender melhor antes" },
 ];
 const REGRAS_PROPOSTA = `
 
 COTAÇÃO AUTOMÁTICA (vale mais que as seções ESCOLHA, COTAÇÃO PELO LINK e COTAÇÃO FEITA PELO JOTA)
 Nesta conversa, quem prepara a proposta é você. Não ofereça a escolha entre o Jota fazer ou o link, não use os botões "Jota faz pra mim | Faço pelo link" e não mande o link de cotação.
 1. Depois de conhecer o cliente (seção COTAÇÃO: PRIMEIRO CONHEÇA O CLIENTE), diga que você mesmo prepara a proposta dele aqui no WhatsApp, em PDF, com as coberturas que ele escolher.
-2. Explique as coberturas em lista curta, ligando ao que ele contou:
-- Proteção base (sempre incluída): roubo, furto e perda total pela Tabela FIPE; assistência 24h; carro reserva por até 7 dias.
-- Colisão completa + Terceiros + APP: batidas pela Tabela FIPE, até R$ 100 mil para danos a terceiros e proteção para passageiros.
-- Vidros completos: para-brisa, vidros, retrovisores, lanternas e faróis.
-Recomende o Melhor custo-benefício (base + colisão), salvo se ele disser que vidros pesam para ele (aí o Completo).
-3. Pergunte se ficou alguma dúvida sobre as coberturas e qual combinação ele quer. Termine com: BOTOES: Custo-benefício | Completo | Tenho uma dúvida
-Se ele tiver dúvida, responda pelos documentos (buscar_documentos) e pergunte de novo qual combinação ele quer. Ele também pode escolher só a base, ou base + vidros (sem colisão).
+2. Apresente os planos chamando enviar_planos (o sistema manda a imagem com os 4 planos), com uma legenda curta ligada ao que ele contou: diga que todos têm a mesma base (roubo e furto, assistência 24h e carro reserva) e que ele soma o que fizer sentido, e recomende o Melhor custo-benefício, salvo se ele disser que vidros pesam para ele (aí o Completo).
+Os planos:
+- Básico: roubo e furto pela Tabela FIPE, assistência 24h e carro reserva por até 7 dias.
+- Intermediário: Básico + Vidros completos (para-brisa, vidros, retrovisores, lanternas e faróis).
+- Melhor custo-benefício: Básico + Colisão completa (batidas pela Tabela FIPE) + Danos a terceiros (até R$ 100 mil) + Seguro APP (acidentes com passageiros).
+- Completo: Básico + Colisão completa + Terceiros + Seguro APP + Vidros.
+3. Na mesma resposta em que chamar enviar_planos, escreva só a pergunta: "Ficou alguma dúvida sobre os planos? Se não, me diz qual você prefere." e termine com a linha LISTA: PLANOS (o sistema transforma essa linha numa lista do WhatsApp com os 4 planos e a opção Tenho uma dúvida). Não repita os planos no texto e não use BOTOES nessa mensagem.
+Se ele tiver dúvida, responda pelos documentos (buscar_documentos) e pergunte de novo qual plano ele prefere, terminando de novo com LISTA: PLANOS. Não reenvie a imagem, a não ser que ele peça.
+Ao gerar a proposta: Básico = colisao false e vidros false; Intermediário = colisao false e vidros true; Melhor custo-benefício = colisao true e vidros false; Completo = colisao true e vidros true.
 4. Com a escolha feita, peça licença e mande o modelo para copiar e preencher:
 Nome completo:
 CPF:
@@ -74,7 +86,7 @@ async function prepararProposta(cfg: any, e: any) {
   const { data: q, error } = await srv.from("loovi_cotacoes").insert({ contato_id: ct.id, escolha, entrada: { ...d, ...escolha, nome: ct.nome || "", veiculo: k?.veiculo || "", simular: !!ct.simulado } }).select("id").single();
   if (error || !q) return { ok: false, texto: "Não foi possível pedir a proposta agora. Diga que o Jota vai enviar em instantes e passe a conversa para ele." };
   await srv.rpc("loovi_proposta_disparar", { p_id: q.id });
-  const plano = escolha.colisao && escolha.vidros ? "Completo" : escolha.colisao ? "Melhor custo-benefício" : escolha.vidros ? "Básico + vidros" : "Básico";
+  const plano = escolha.colisao && escolha.vidros ? "Completo" : escolha.colisao ? "Melhor custo-benefício" : escolha.vidros ? "Intermediário" : "Básico";
   return { ok: true, plano, texto: `Proposta (${plano}) sendo preparada. Diga ao cliente, em uma frase, que você está montando a proposta em PDF com as coberturas escolhidas e que ela chega aqui em instantes. Não informe valores.` };
 }
 
@@ -288,7 +300,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
   const msgs: any[] = conversa.map((m) => ({ role: m.role, content: m.role === "user" ? comAnexos(m.content, cfg.anexos) : m.content }));
   const eventos: any[] = [], efeitos: any[] = [];
   const uso = { entrada: 0, cache: 0, cacheGrava: 0, saida: 0 };
-  let linkEnviado = false, linkProposta: string | null = null, final = "", buscas = 0, cortada = true;
+  let linkEnviado = false, linkProposta: string | null = null, imagemPlanos: string | null = null, final = "", buscas = 0, cortada = true;
 
   for (let rodada = 0; rodada < 6; rodada++) {
     let r: Response;
@@ -313,7 +325,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
       return { escalar: true, motivo: String(esc.input?.motivo || "").slice(0, 200), uso: { ...uso, custo_usd: custo } };
     }
     // texto vindo só de uma rodada anterior (antes de uma ferramenta) pode ter ficado pela metade
-    if (d.stop_reason !== "tool_use" || !usos.length) { cortada = d.stop_reason === "max_tokens" || !final || (!texto && !/([.!?…)"”:]|BOT(?:Õ|O)ES:.*|https?:\/\/\S+)\s*$/i.test(final)); break; }
+    if (d.stop_reason !== "tool_use" || !usos.length) { cortada = d.stop_reason === "max_tokens" || !final || (!texto && !/([.!?…)"”:]|BOT(?:Õ|O)ES:.*|LISTA:.*|https?:\/\/\S+)\s*$/i.test(final)); break; }
 
     msgs.push({ role: "assistant", content: d.content });
     const resultados: any[] = [];
@@ -339,6 +351,10 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
           saida = pr.texto;
           eventos.push({ tipo: "proposta", texto: pr.ok ? `Pediu a proposta em PDF (${pr.plano})` : "Proposta não pedida: " + pr.texto.slice(0, 120) });
         }
+      } else if (u.name === "enviar_planos") {
+        imagemPlanos = String(e.legenda || "").trim().slice(0, 900) || "Estes são os planos.";
+        saida = "A imagem com os 4 planos vai com a sua legenda, antes do seu texto. Agora escreva só a pergunta (se ficou alguma dúvida e qual plano ele prefere) e termine com a linha LISTA: PLANOS. Não repita os planos no texto.";
+        eventos.push({ tipo: "planos", texto: "Enviou a imagem dos planos" });
       } else if (u.name === "enviar_link_proposta") {
         const crmId = cfg.contato?.crm_id;
         const { data: c } = crmId ? await srv.from("crm").select("proposta_link").eq("id", crmId).maybeSingle() : { data: null };
@@ -391,12 +407,13 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
   // botões e link saem do texto, como vão sair no WhatsApp
   const mb = final.match(/^\s*BOT(?:Õ|O)ES:\s*(.+)$/mi);
   const botoes = mb ? mb[1].split("|").map((s) => s.trim()).filter(Boolean).slice(0, 3) : [];
-  let corpoTxt = final.replace(/^\s*BOT(?:Õ|O)ES:.*$/mi, "");
+  const lista = /^\s*LISTA:\s*PLANOS\s*$/mi.test(final);
+  let corpoTxt = final.replace(/^\s*BOT(?:Õ|O)ES:.*$/mi, "").replace(/^\s*LISTA:.*$/mi, "");
   if (cfg.loovi_link) corpoTxt = corpoTxt.split(cfg.loovi_link).join("");
   if (linkProposta) corpoTxt = corpoTxt.split(linkProposta).join("");
   corpoTxt = corpoTxt.trim();
   const custo = (uso.entrada * preco.entrada + uso.cache * preco.cacheLe + uso.cacheGrava * preco.cacheGrava + uso.saida * preco.saida) / 1e6;
-  return { texto: corpoTxt, bruto: final, botoes, link: linkProposta || (linkEnviado ? cfg.loovi_link : null), eventos, efeitos, modelo, buscas, cortada, uso: { ...uso, custo_usd: custo } };
+  return { texto: corpoTxt, bruto: final, botoes: lista ? [] : botoes, lista, imagem: imagemPlanos, link: linkProposta || (linkEnviado ? cfg.loovi_link : null), eventos, efeitos, modelo, buscas, cortada, uso: { ...uso, custo_usd: custo } };
 }
 
 Deno.serve(async (req) => {
@@ -484,7 +501,8 @@ Deno.serve(async (req) => {
       return { role: "user", content: m.texto || "" };
     }
     if (m.autor === "jota") return { role: "assistant", content: "[Mensagem do Jota, escrita por ele] " + (m.texto || "") };
-    const bt = m.extra?.botoes?.length ? "\nBOTOES: " + m.extra.botoes.join(" | ") : "";
+    if (m.extra?.imagem) return { role: "assistant", content: "[Você enviou a imagem dos 4 planos, com a legenda:] " + (m.texto || "") };
+    const bt = m.extra?.lista ? "\nLISTA: PLANOS" : m.extra?.botoes?.length ? "\nBOTOES: " + m.extra.botoes.join(" | ") : "";
     return { role: "assistant", content: (m.texto || "") + bt };
   });
   const conversa = alternar(lista);
@@ -508,7 +526,8 @@ Deno.serve(async (req) => {
   const base = Date.now();
   const linhas: any[] = [];
   const add = (o: any) => linhas.push({ contato_id: ct.id, criado_em: new Date(base + linhas.length * 10).toISOString(), ...o });
-  if (r.texto) add({ direcao: "out", autor: "ari", tipo: "texto", texto: r.texto, status: "simulada", extra: { botoes: r.botoes, eventos: r.eventos, modelo: r.modelo, custo_usd: r.uso.custo_usd } });
+  if (r.imagem) add({ direcao: "out", autor: "ari", tipo: "imagem", texto: r.imagem, status: "simulada", extra: { imagem: PLANOS_IMG } });
+  if (r.texto) add({ direcao: "out", autor: "ari", tipo: "texto", texto: r.texto, status: "simulada", extra: { botoes: r.botoes, ...(r.lista ? { lista: PLANOS_LISTA } : {}), eventos: r.eventos, modelo: r.modelo, custo_usd: r.uso.custo_usd } });
   else if (r.eventos.length) add({ direcao: "int", autor: "sistema", tipo: "outro", texto: "O Ari consultou: " + r.eventos.map((e: any) => e.texto).join(" · "), status: "interna", extra: { eventos: r.eventos } });
   if (r.link) add({ direcao: "out", autor: "ari", tipo: "texto", texto: r.link, status: "simulada", extra: { link: true } });
 
@@ -521,7 +540,11 @@ Deno.serve(async (req) => {
     for (const l of linhas) {
       if (l.direcao !== "out") continue;
       const bt = l.extra?.botoes || [];
-      const conteudo = bt.length
+      const conteudo = l.extra?.imagem
+        ? { type: "image", image: { link: l.extra.imagem, caption: String(l.texto || "").slice(0, 1024) } }
+        : l.extra?.lista
+        ? { type: "interactive", interactive: { type: "list", body: { text: String(l.texto).slice(0, 1024) }, action: { button: "Escolher plano", sections: [{ title: "Planos", rows: l.extra.lista }] } } }
+        : bt.length
         ? { type: "interactive", interactive: { type: "button", body: { text: String(l.texto).slice(0, 1024) }, action: { buttons: bt.map((t: string, i: number) => ({ type: "reply", reply: { id: "b" + i, title: t.slice(0, 20) } })) } } }
         : { type: "text", text: { body: l.texto, preview_url: !!l.extra?.link } };
       const env = await waEnviar(ct.wa_id, conteudo);
