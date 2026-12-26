@@ -55,8 +55,8 @@ Por lá, você envia os documentos e as fotos do veículo para a vistoria.
 Quando concluir o pagamento, me avise por aqui que eu te oriento nos próximos passos.`;
 const REGRAS_PROPOSTA = `
 
-COTAÇÃO AUTOMÁTICA (vale mais que as seções ESCOLHA, COTAÇÃO PELO LINK e COTAÇÃO FEITA PELO JOTA)
-Nesta conversa, quem prepara a proposta é você. Não ofereça a escolha entre o Jota fazer ou o link, não use os botões "Jota faz pra mim | Faço pelo link" e não mande o link de cotação.
+COTAÇÃO AUTOMÁTICA
+Quem prepara a proposta é você. Nunca diga que o Jota vai fazer, montar ou enviar a cotação ou a proposta, e não passe a conversa para ele só porque os dados chegaram. O Jota assume apenas se o cliente pedir para falar com ele ou se uma ferramenta avisar que a proposta falhou.
 1. Depois de conhecer o cliente (seção COTAÇÃO: PRIMEIRO CONHEÇA O CLIENTE), diga que você mesmo prepara a proposta dele aqui no WhatsApp, em PDF, com as coberturas que ele escolher.
 2. Apresente os planos chamando enviar_planos (o sistema manda a imagem com os 4 planos), com uma legenda curta ligada ao que ele contou: diga que todos têm a mesma base (roubo e furto, assistência 24h e carro reserva) e que ele soma o que fizer sentido, e recomende o Melhor custo-benefício, salvo se ele disser que vidros pesam para ele (aí o Completo).
 Os planos:
@@ -67,20 +67,19 @@ Os planos:
 3. Na mesma resposta em que chamar enviar_planos, escreva só a pergunta: "Ficou alguma dúvida sobre os planos? Se não, me diz qual você prefere." e termine com a linha LISTA: PLANOS (o sistema transforma essa linha numa lista do WhatsApp com os 4 planos e a opção Tenho uma dúvida). Não repita os planos no texto e não use BOTOES nessa mensagem.
 Se ele tiver dúvida, responda pelos documentos (buscar_documentos) e pergunte de novo qual plano ele prefere, terminando de novo com LISTA: PLANOS. Não reenvie a imagem, a não ser que ele peça.
 Ao gerar a proposta: Básico = colisao false e vidros false; Intermediário = colisao false e vidros true; Melhor custo-benefício = colisao true e vidros false; Completo = colisao true e vidros true.
-4. Com a escolha feita, peça licença e mande o modelo para copiar e preencher:
-Nome completo:
-CPF:
-E-mail:
-Placa:
-CEP:
-Número da casa:
-Diga que os dados servem só para a proposta e que, se quiser apagar depois, é só escrever APAGAR. Pergunte também se o uso é particular ou profissional (aplicativo, táxi, entregas), se ele ainda não tiver dito. O telefone é o deste WhatsApp. Anote tudo com anotar_dados.
-5. Com todos os dados e a escolha, chame gerar_proposta e diga, em uma frase, que está montando a proposta em PDF e que ela chega aqui em instantes.
+4. Com a escolha feita e o plano confirmado, peça os dados com a mensagem da seção DADOS DA PROPOSTA. Se o cliente ainda não tiver dito, pergunte também se o uso é particular ou profissional (aplicativo, táxi, entregas). O telefone é o deste WhatsApp. Anote tudo com anotar_dados.
+5. Com todos os dados e a escolha, chame gerar_proposta e diga, em uma frase: "Agradeço, [nome]! Estou montando a sua proposta em PDF e ela chega aqui em instantes."
 6. Depois que o PDF chegar (aparece no histórico com os valores), pergunte se ficou alguma dúvida na proposta. Se o cliente perguntar valores, use só os que estão na proposta enviada, exatamente como estão. Antes do PDF, não informe valores. Nunca ofereça desconto nem cupom.
 A proposta vai somente no PDF: nunca escreva a proposta por extenso na conversa, com lista de coberturas e valores. Se o cliente perguntar um valor, responda só o valor que ele perguntou.
 Se o cliente disser que não consegue abrir ou ver o PDF, chame enviar_proposta_imagem na hora, sem pedir para ele tentar de novo e sem escrever a proposta no texto.
 7. Se ele quiser outra combinação, gere uma nova proposta. Quando ele disser que quer contratar, chame enviar_link_proposta. Se ele pedir para falar com o Jota em qualquer momento, passe a conversa (passar_para_jota).
 Detalhes das coberturas, se o cliente perguntar: assistência 24h com reboque de até 400 km, pane, bateria, pneu, chaveiro e falta de combustível; carro reserva conforme a cobertura contratada (não vale para pane nem para simples ida à oficina); passageiros: R$ 10 mil por morte ou invalidez + até R$ 3 mil de despesas hospitalares; franquia da colisão de 5% (veículos leves nacionais), 8% (uso profissional e camionetas) ou 10% (importados).`;
+
+// chave da cotação automática desligada: o Jota prepara a proposta
+const REGRAS_SEM_PROPOSTA = `
+
+COTAÇÃO AUTOMÁTICA DESLIGADA (vale mais que as seções QUEM PREPARA A PROPOSTA e DADOS DA PROPOSTA)
+No momento você não consegue gerar a proposta. Conheça o cliente, ajude na escolha do plano e colete os dados normalmente, mas diga que é o Jota quem prepara e envia a proposta. Com todos os dados, chame passar_para_jota uma única vez. Se o cliente pedir o link para cotar sozinho, chame enviar_link_cotacao e mande o link sozinho na última linha.`;
 
 async function prepararProposta(cfg: any, e: any) {
   const ct = cfg.contato;
@@ -194,6 +193,12 @@ function semNomeRepetido(texto: string, nome: string | null, anteriores: string[
   return texto
     .replace(new RegExp(",[ ]+" + e + "(?=[ ]*([,.!?;:]|\\n|$))", "giu"), "")
     .replace(new RegExp("(^|\\n|[.!?][ ]+)" + e + ",[ ]+(\\p{L})", "giu"), (_m, a, l) => a + l.toUpperCase());
+}
+
+// o Ari não usa palavras com gênero: "Obrigado, Marcos!" vira "Agradeço, Marcos!" (só como agradecimento, nunca "é obrigado a")
+function semObrigado(texto: string) {
+  return (texto || "").replace(/(^|[\n.!?…,;:][ \t]*)(?:muito[ ]+)?obrigad[oa](?=[ ]*(?:[,.!;:]|\n|$)|[ ]+(?:por|pel[oa]s?)(?![\p{L}]))/giu,
+    (m, a) => a + (/^\p{Lu}/u.test(m.slice(a.length)) ? "Agradeço" : "agradeço"));
 }
 
 // O horário das mensagens do cliente vem de outro relógio (Meta ou computador do teste). Se uma mensagem
@@ -347,13 +352,13 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
     : "";
   const agora = new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", weekday: "long", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
   const system = [
-    { type: "text", text: (cfg.instrucoes || "") + aprovadas + (cfg.proposta ? REGRAS_PROPOSTA : ""), cache_control: { type: "ephemeral" } },
+    { type: "text", text: (cfg.instrucoes || "") + aprovadas + (cfg.proposta ? REGRAS_PROPOSTA : REGRAS_SEM_PROPOSTA), cache_control: { type: "ephemeral" } },
     { type: "text", text: (() => {
       const ag = agenda(cfg.horarios, cfg.folgas);
       return `HORÁRIO DE ATENDIMENTO DO JOTA: ${ag.resumo}.` + (ag.folgas.length ? `\nDias sem atendimento: ${ag.folgas.join(", ")}.` : "") +
         `\nHORA ATUAL (Brasília): ${agora}.\nSITUAÇÃO AGORA: ${ag.aberto ? "o Jota está em horário de atendimento" : "o Jota está fora do horário de atendimento"}.` +
         `\nPRÓXIMO ATENDIMENTO DO JOTA: ${ag.proximo}. Ao dizer quando o Jota vai chamar o cliente, use exatamente esse dia e horário; nunca calcule o dia por conta própria.` +
-        (!ag.aberto && cfg.msg_fora ? `\nFora do horário, avise o próximo passo com esta mensagem (pode adaptar o tom): ${String(cfg.msg_fora).replace(/\{proximo\}/g, ag.proximo)}` : "");
+        (!ag.aberto && cfg.msg_fora ? `\nSe passar a conversa para o Jota agora, fora do horário, avise com esta mensagem (pode adaptar o tom): ${String(cfg.msg_fora).replace(/\{proximo\}/g, ag.proximo)}` : "");
     })() + extraSistema },
   ];
   const msgs: any[] = conversa.map((m) => ({ role: m.role, content: m.role === "user" ? comAnexos(m.content, cfg.anexos) : m.content }));
@@ -367,7 +372,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
       r = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "x-api-key": chave, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-        body: JSON.stringify({ model: modelo, max_tokens: 2048, system, tools: [...FERRAMENTAS, ...(cfg.proposta ? FERR_PROPOSTA : []), ...(podeEscalar ? [ESCALAR] : [])], messages: msgs }),
+        body: JSON.stringify({ model: modelo, max_tokens: 2048, system, tools: [...FERRAMENTAS.filter((f) => !cfg.proposta || f.name !== "enviar_link_cotacao"), ...(cfg.proposta ? FERR_PROPOSTA : []), ...(podeEscalar ? [ESCALAR] : [])], messages: msgs }),
       });
     } catch (_) { return { erro: "Não foi possível falar com a IA agora." }; }
     const d = await r.json().catch(() => ({}));
@@ -404,7 +409,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
         if (cfg.loovi_link) { saida = { link: cfg.loovi_link }; linkEnviado = true; eventos.push({ tipo: "link", texto: "Link de cotação enviado" }); }
         else { saida = "O link de cotação não está configurado. Ofereça que o Jota faça a cotação."; eventos.push({ tipo: "link", texto: "Link de cotação não configurado" }); }
       } else if (u.name === "gerar_proposta") {
-        if (!cfg.contato) saida = "Na tela de teste a proposta não é gerada. Diga ao cliente que a proposta em PDF chegaria aqui em instantes.";
+        if (!cfg.contato) saida = "Proposta pedida (na aba de teste o PDF não é gerado). Diga ao cliente que você está montando a proposta em PDF e que ela chega aqui em instantes. Não informe valores.";
         else {
           const pr: any = await prepararProposta(cfg, e);
           saida = pr.texto;
@@ -519,10 +524,15 @@ Deno.serve(async (req) => {
     const conversa = Array.isArray(corpo.mensagens) ? corpo.mensagens.slice(-40) : [];
     if (!conversa.length || conversa.some((m: any) => !["user", "assistant"].includes(m?.role) || typeof m?.content !== "string" || m.content.length > 4000) || conversa[conversa.length - 1].role !== "user")
       return json({ erro: "Conversa inválida." }, 400);
+    cfg.proposta = !!aj?.cotacao_auto; // a aba de teste segue as mesmas regras dos clientes reais
     const r: any = await gerarAuto(chave, conversa, modelo, cfg);
     if (r.erro) return json(r, 502);
     garantirApresentacao(r, conversa.some((m: any) => m.role === "assistant"));
-    r.texto = mascararCpf(r.texto || "", conversa);
+    r.texto = semObrigado(mascararCpf(r.texto || "", conversa));
+    r.bruto = semObrigado(r.bruto || "");
+    if (r.imagem) r.imagem = semObrigado(r.imagem);
+    r.planos = r.lista ? PLANOS_LISTA : null;
+    r.imagemUrl = r.imagem ? PLANOS_IMG : null;
     await sugerir(r, conversa[conversa.length - 1].content, null, "teste", "Teste no painel");
     await srv.from("ari_uso").insert({ origem: "teste", modelo: r.modelo, tokens_entrada: r.uso.entrada + r.uso.cacheGrava, tokens_cache: r.uso.cache, tokens_saida: r.uso.saida, custo_usd: r.uso.custo_usd.toFixed(5) });
     for (const ef of r.efeitos) if (ef.tipo === "pergunta" && ef.pergunta) await srv.from("ari_perguntas").insert({ pergunta: ef.pergunta, quem: "Teste no painel", origem: "teste" });
@@ -602,8 +612,8 @@ Deno.serve(async (req) => {
   if (real && await chegouOutra()) return await descartar();
   garantirApresentacao(r, ariJaFalou);
   const ultimasAri = crono.filter((m: any) => m.autor === "ari").slice(-5).map((m: any) => m.texto || "");
-  r.texto = semNomeRepetido(mascararCpf(r.texto || "", conversa), ct.nome, ultimasAri);
-  if (r.imagem) r.imagem = semNomeRepetido(r.imagem, ct.nome, ultimasAri);
+  r.texto = semObrigado(semNomeRepetido(mascararCpf(r.texto || "", conversa), ct.nome, ultimasAri));
+  if (r.imagem) r.imagem = semObrigado(semNomeRepetido(r.imagem, ct.nome, ultimasAri));
   await sugerir(r, conversa[conversa.length - 1].content, ct.id, ct.simulado ? "teste" : "conversa", ct.nome || "Cliente");
 
   // grava as respostas na ordem em que o cliente veria
