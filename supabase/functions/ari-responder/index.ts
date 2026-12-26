@@ -46,6 +46,8 @@ const PLANOS_LISTA = [
   { id: "p_comp", title: "Completo", description: "Tudo, inclusive vidros" },
   { id: "p_duvida", title: "Tenho uma dúvida", description: "Quero entender melhor antes" },
 ];
+// conversa simulada: no lugar do link da Loovi, uma página que explica que é só um exemplo
+const LINK_EXEMPLO = "https://jotaaraujo.vercel.app/link-de-exemplo.html";
 // vai logo depois do link para contratar, uma vez por conversa (texto aprovado pelo Jota)
 const POS_LINK = `Depois do pagamento, você vai receber uma confirmação da Loovi por e-mail, SMS ou WhatsApp, com a orientação para baixar o aplicativo (Android ou iPhone).
 
@@ -433,7 +435,8 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
       } else if (u.name === "enviar_link_proposta") {
         const crmId = cfg.contato?.crm_id;
         const { data: c } = crmId ? await srv.from("crm").select("proposta_link").eq("id", crmId).maybeSingle() : { data: null };
-        if (c?.proposta_link) { saida = { link: c.proposta_link, instrucao: "O link vai numa mensagem separada logo depois da sua. Diga em uma frase que é o link oficial da Loovi para contratar. Depois do link, o sistema envia sozinho a explicação do que acontece após o pagamento: não escreva essa parte." }; linkProposta = c.proposta_link; eventos.push({ tipo: "link", texto: "Link da proposta enviado" }); }
+        const linkCard = c?.proposta_link || (cfg.contato?.simulado && cfg.temProposta ? LINK_EXEMPLO : null);
+        if (linkCard) { saida = { link: linkCard, instrucao: "O link vai numa mensagem separada logo depois da sua. Diga em uma frase que é o link oficial da Loovi para contratar. Depois do link, o sistema envia sozinho a explicação do que acontece após o pagamento: não escreva essa parte." }; linkProposta = linkCard; eventos.push({ tipo: "link", texto: "Link da proposta enviado" }); }
         else {
           saida = "O link oficial ainda não está pronto. Diga ao cliente que o Jota envia o link para contratar em instantes. Continue atendendo (não passe a conversa).";
           efeitos.push({ tipo: "avisar", motivo: "cliente quer contratar", resumo: "Cliente quer contratar: gere o link da proposta no Escritório Virtual, cole no card do lead e envie." });
@@ -659,6 +662,7 @@ Deno.serve(async (req) => {
   else if (r.eventos.length) add({ direcao: "int", autor: "sistema", tipo: "outro", texto: "O Ari consultou: " + r.eventos.map((e: any) => e.texto).join(" · "), status: "interna", extra: { eventos: r.eventos } });
   (r.imagensProposta || []).forEach((x: any, i: number, t: any[]) => add({ direcao: "out", autor: "ari", tipo: "imagem", texto: `Proposta, página ${i + 1} de ${t.length}`, status: "simulada", extra: { img_path: x.path } }));
   if (r.link) add({ direcao: "out", autor: "ari", tipo: "texto", texto: r.link, status: "simulada", extra: { link: true } });
+  if (r.link === LINK_EXEMPLO) add({ direcao: "int", autor: "sistema", tipo: "outro", texto: "Link de exemplo. Na conexão real, vai o link da Loovi com as coberturas escolhidas.", status: "interna" });
   if (r.posLink && !crono.some((m: any) => m.extra?.pos_link)) add({ direcao: "out", autor: "ari", tipo: "texto", texto: POS_LINK, status: "simulada", extra: { pos_link: true } });
 
   if (real) {
