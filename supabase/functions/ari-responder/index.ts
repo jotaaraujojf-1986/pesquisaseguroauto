@@ -484,6 +484,14 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
           }
         }
         if (avisos.length) saida = avisos.join(" ");
+        // grava na hora: gerar_proposta pode ser chamada nesta mesma resposta e lê os dados do banco
+        if (cfg.contato) {
+          const { nome: _n, temperatura: _t, ...dados } = e;
+          if (Object.values(dados).some(Boolean)) {
+            const { error } = await srv.rpc("ari_salvar_cotacao", { p_contato: cfg.contato.id, p: dados });
+            if (error) { console.error("anotar_dados", error.message); saida = "Não foi possível guardar os dados agora. Chame anotar_dados de novo com os mesmos dados."; }
+          }
+        }
         efeitos.push({ tipo: "dados", ...e });
         const rot: Record<string, string> = { nome: "nome", nome_completo: "nome completo", veiculo: "veículo", placa: "placa", uso: "uso", seguro_atual: "seguro atual", cidade: "cidade", uf: "UF", cpf: "CPF", email: "e-mail", cep: "CEP", numero: "número", endereco: "endereço", temperatura: "temperatura" };
         eventos.push({ tipo: "dados", texto: "Anotou: " + Object.keys(e).filter((k) => e[k] && rot[k]).map((k) => rot[k]).join(", ") });
@@ -686,8 +694,7 @@ Deno.serve(async (req) => {
   const muda: any = { ultima_msg_em: new Date(base + linhas.length * 10).toISOString(), atualizado_em: new Date().toISOString() };
   for (const ef of r.efeitos) {
     if (ef.tipo === "dados") {
-      const { tipo: _t, nome, temperatura, ...dados } = ef;
-      if (Object.values(dados).some(Boolean)) await srv.rpc("ari_salvar_cotacao", { p_contato: ct.id, p: dados });
+      const { nome, temperatura } = ef; // os outros dados já foram gravados quando o Ari anotou
       if (nome && !ct.nome && !muda.nome) muda.nome = String(nome).slice(0, 80);
       if (["quente", "morno", "frio"].includes(temperatura)) muda.temperatura = temperatura;
       continue;
@@ -708,7 +715,7 @@ Deno.serve(async (req) => {
       if (ef.resumo) muda.resumo = String(ef.resumo).slice(0, 1000); if (ef.nome && !ct.nome) muda.nome = String(ef.nome).slice(0, 80);
       await srv.from("ari_contatos").update({ nome: muda.nome || ct.nome, resumo: muda.resumo ?? ct.resumo }).eq("id", ct.id);
       const { data: lid } = await srv.rpc("ari_criar_lead", { p_contato: ct.id, p_resumo: ef.resumo || "", p_temp: muda.temperatura || ct.temperatura || "" });
-      add({ direcao: "int", autor: "sistema", tipo: "outro", texto: (fica ? (ef.motivo === "outro" ? "O Ari precisa de você nesta conversa" : "O cliente quer falar com você") + ", e o Ari continua atendendo até você assumir" : "O Ari passou a conversa para você") + (ef.observacoes ? " (" + ef.observacoes + ")" : "") + (lid ? ". O lead entrou no Funil." : "."), status: "interna" });
+      add({ direcao: "int", autor: "sistema", tipo: "outro", texto: (fica ? (ef.motivo === "outro" ? "O Ari precisa de você nesta conversa" : "O cliente quer falar com você") + ". O Ari continua atendendo até você assumir" : "O Ari passou a conversa para você") + (ef.observacoes ? " (" + ef.observacoes + ")" : "") + (lid ? ". O lead entrou no Funil." : "."), status: "interna" });
       await srv.rpc("notificar", { p_tipo: "ari_lead", p_dados: { contato: ct.id, texto: `${muda.nome || ct.nome || "Cliente"}: ${String(ef.resumo || "quer falar com você").slice(0, 140)}` } });
       continue;
     }
@@ -724,7 +731,7 @@ Deno.serve(async (req) => {
       const fica = ef.motivo !== "assunto_delicado";
       if (fica) muda.quer_jota_em = new Date().toISOString(); else muda.estado = "passado";
       if (ef.resumo) muda.resumo = String(ef.resumo).slice(0, 1000); if (ef.nome && !ct.nome) muda.nome = String(ef.nome).slice(0, 80);
-      add({ direcao: "int", autor: "sistema", tipo: "outro", texto: (fica ? (ef.motivo === "outro" ? "O Ari precisa de você nesta conversa" : "O cliente quer falar com você") + ", e o Ari continua atendendo até você assumir" : "O Ari passou a conversa para você") + (ef.observacoes ? " (" + ef.observacoes + ")" : "") + ". Na conexão real, o lead entraria no Funil e você receberia uma notificação.", status: "interna" });
+      add({ direcao: "int", autor: "sistema", tipo: "outro", texto: (fica ? (ef.motivo === "outro" ? "O Ari precisa de você nesta conversa" : "O cliente quer falar com você") + ". O Ari continua atendendo até você assumir" : "O Ari passou a conversa para você") + (ef.observacoes ? " (" + ef.observacoes + ")" : "") + ". Na conexão real, o lead entraria no Funil e você receberia uma notificação.", status: "interna" });
     } else if (ef.tipo === "avisar") {
       if (ef.resumo) muda.resumo = String(ef.resumo).slice(0, 1000);
       add({ direcao: "int", autor: "sistema", tipo: "outro", texto: "O Ari te avisou: " + (ef.motivo || "lead quente") + ". Na conexão real, chegaria uma notificação no seu celular.", status: "interna" });
