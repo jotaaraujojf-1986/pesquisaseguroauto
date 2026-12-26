@@ -50,9 +50,9 @@ const PLANOS_LISTA = [
 // conversa simulada: no lugar do link da Loovi, uma página que explica que é só um exemplo
 const LINK_EXEMPLO = "https://jotaaraujo.vercel.app/link-de-exemplo.html";
 // quando o cliente diz que pagou: o Ari escreve os parabéns e o sistema envia os passos logo depois, uma vez por conversa (textos aprovados pelo Jota)
-const PARABENS = `Parabéns pela decisão, [nome]! 🎉 Você deu um passo importante para proteger o seu carro.
-
-O Jota e eu estamos à disposição para qualquer dúvida.`;
+// vai como legenda da imagem
+const PARABENS_IMG = "https://jotaaraujo.vercel.app/parabens-loovi.png";
+const PARABENS = `Parabéns, [nome]! 🎉 O Jota e eu estamos à disposição para qualquer dúvida.`;
 const POS_PAGAMENTO = `Para ativar o seu seguro, faltam só 3 passos:
 1. Baixe o aplicativo da Loovi
 2. Envie os documentos e as fotos do carro
@@ -483,7 +483,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
           posPagamento = true;
           efeitos.push({ tipo: "avisar", motivo: "cliente disse que pagou", resumo: e.resumo });
           eventos.push({ tipo: "avisar", texto: "Avisou o Jota: cliente disse que pagou", detalhe: e.resumo || "" });
-          saida = `O Jota já foi avisado: não chame avisar_jota por isso. Escreva esta mensagem, sem mudar o texto e mantendo o emoji (troque [nome] pelo nome do cliente, se souber):\n${PARABENS}\n\nLogo depois da sua, o sistema envia sozinho os passos para ativar o seguro: não escreva os passos. Se o cliente fez uma pergunta junto, responda também. Você não consegue ver o pagamento: não diga que ele foi aprovado nem que o carro já está protegido.`;
+          saida = `O Jota já foi avisado: não chame avisar_jota por isso. Escreva esta mensagem, sem mudar o texto e mantendo o emoji (troque [nome] pelo nome do cliente, se souber):\n${PARABENS}\n\nEla vai como legenda da imagem de parabéns, que o sistema envia junto. Logo depois, o sistema envia sozinho os passos para ativar o seguro: não escreva os passos. Se o cliente fez uma pergunta junto, responda também. Você não consegue ver o pagamento: não diga que ele foi aprovado nem que o carro já está protegido.`;
         }
       } else if (u.name === "avisar_jota") {
         efeitos.push({ tipo: "avisar", ...e });
@@ -645,6 +645,7 @@ Deno.serve(async (req) => {
     }
     if (m.autor === "jota") return { role: "assistant", content: "[Mensagem do Jota, escrita por ele] " + (m.texto || "") };
     if (m.extra?.img_path) return { role: "assistant", content: "[Você enviou a proposta em imagem: " + (m.texto || "") + "]" };
+    if (m.extra?.imagem === PARABENS_IMG) return { role: "assistant", content: "[Você enviou a imagem de parabéns, com a legenda:] " + (m.texto || "") };
     if (m.extra?.imagem) return { role: "assistant", content: "[Você enviou a imagem dos 4 planos, com a legenda:] " + (m.texto || "") };
     const bt = m.extra?.lista ? "\nLISTA: PLANOS" : m.extra?.botoes?.length ? "\nBOTOES: " + m.extra.botoes.join(" | ") : "";
     return { role: "assistant", content: (m.texto || "") + bt };
@@ -679,7 +680,7 @@ Deno.serve(async (req) => {
   const linhas: any[] = [];
   const add = (o: any) => linhas.push({ contato_id: ct.id, criado_em: new Date(base + linhas.length * 10).toISOString(), ...o });
   if (r.imagem) add({ direcao: "out", autor: "ari", tipo: "imagem", texto: r.imagem, status: "simulada", extra: { imagem: PLANOS_IMG } });
-  if (r.texto) add({ direcao: "out", autor: "ari", tipo: "texto", texto: r.texto, status: "simulada", extra: { botoes: r.botoes, ...(r.lista ? { lista: PLANOS_LISTA } : {}), eventos: r.eventos, modelo: r.modelo, custo_usd: r.uso.custo_usd } });
+  if (r.texto) add({ direcao: "out", autor: "ari", tipo: r.posPagamento ? "imagem" : "texto", texto: r.texto, status: "simulada", extra: { ...(r.posPagamento ? { imagem: PARABENS_IMG } : {}), botoes: r.botoes, ...(r.lista ? { lista: PLANOS_LISTA } : {}), eventos: r.eventos, modelo: r.modelo, custo_usd: r.uso.custo_usd } });
   else if (r.eventos.length) add({ direcao: "int", autor: "sistema", tipo: "outro", texto: "O Ari consultou: " + r.eventos.map((e: any) => e.texto).join(" · "), status: "interna", extra: { eventos: r.eventos } });
   (r.imagensProposta || []).forEach((x: any, i: number, t: any[]) => add({ direcao: "out", autor: "ari", tipo: "imagem", texto: `Proposta, página ${i + 1} de ${t.length}`, status: "simulada", extra: { img_path: x.path } }));
   if (r.link) add({ direcao: "out", autor: "ari", tipo: "texto", texto: r.link, status: "simulada", extra: { link: true } });
@@ -708,7 +709,9 @@ Deno.serve(async (req) => {
         : bt.length
         ? { type: "interactive", interactive: { type: "button", body: { text: String(l.texto).slice(0, 1024) }, action: { buttons: bt.map((t: string, i: number) => ({ type: "reply", reply: { id: "b" + i, title: t.slice(0, 20) } })) } } }
         : { type: "text", text: { body: l.texto, preview_url: !!l.extra?.link } };
-      const env = await waEnviar(ct.wa_id, conteudo);
+      let env = await waEnviar(ct.wa_id, conteudo);
+      // a imagem de parabéns não saiu: manda só o texto
+      if (env.erro && l.extra?.imagem === PARABENS_IMG) { delete l.extra.imagem; l.tipo = "texto"; env = await waEnviar(ct.wa_id, { type: "text", text: { body: l.texto } }); }
       if (env.erro) { l.status = "erro"; l.erro = env.erro.slice(0, 300); }
       else { l.status = "enviada"; l.wa_msg_id = env.id; }
     }
