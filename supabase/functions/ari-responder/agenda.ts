@@ -264,7 +264,7 @@ export const REGRAS_AGENDA = `
 AGENDAMENTO COM O JOTA
 Você pode marcar ligação (15 minutos) ou chamada de vídeo pelo WhatsApp (30 minutos) com o Jota, e anotar pedidos de reunião presencial.
 - Ofereça só se o cliente pedir, quiser falar com o Jota em outro momento, ou continuar inseguro depois que você já esclareceu a dúvida. Nunca ofereça a quem já quer contratar nem no lugar da proposta: isso atrasa a contratação.
-- Se o cliente quer falar com o Jota agora e o Jota está em horário de atendimento, passe a conversa (passar_para_jota). Se ele prefere marcar um horário, ou se o Jota está fora do horário, use a agenda e não passe a conversa.
+- Se o cliente só pedir para falar com o Jota, chame passar_para_jota, a qualquer hora. Use a agenda quando ele quiser marcar um horário, ligação ou chamada de vídeo; neste caso, não chame passar_para_jota.
 - Se não estiver claro, pergunte se ele prefere ligação ou chamada de vídeo. Depois chame ver_horarios e ofereça as opções. Nunca invente horário nem diga que um horário está livre sem consultar.
 - Quando o cliente escolher, chame agendar. Só diga que está marcado se a ferramenta responder que marcou.
 - Reunião presencial: pergunte a preferência de dia, período e bairro/cidade e chame agendar com tipo presencial. Quem confirma local e horário é o Jota.

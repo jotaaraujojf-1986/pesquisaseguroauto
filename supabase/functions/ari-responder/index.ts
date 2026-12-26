@@ -23,7 +23,7 @@ const FERRAMENTAS = [
   { name: "buscar_documentos", description: "Busca trechos nos documentos oficiais em uso (contrato Loovi, regras de utilização, condições gerais LTI e outros que o Jota enviou). Use palavras-chave em português.", input_schema: { type: "object", properties: { consulta: { type: "string" } }, required: ["consulta"] } },
   { name: "consultar_veiculo", description: "Verifica se a marca/modelo aparece na lista de Veículos Restritos ou na Tabela de Veículos Diferenciados.", input_schema: { type: "object", properties: { marca: { type: "string" }, modelo: { type: "string" } }, required: ["marca", "modelo"] } },
   { name: "enviar_link_cotacao", description: "Devolve o link oficial de cotação do Jota.", input_schema: { type: "object", properties: {} } },
-  { name: "passar_para_jota", description: "Passa o lead para o Jota. Preencha resumo com a intenção, a dúvida exata e o que já foi respondido.", input_schema: { type: "object", properties: { nome: { type: "string" }, resumo: { type: "string" }, observacoes: { type: "string" }, temperatura: { type: "string", enum: ["quente", "morno", "frio"] } }, required: ["resumo"] } },
+  { name: "passar_para_jota", description: "Chama o Jota para a conversa. Com motivo pediu_jota ou outro, o Jota é avisado e VOCÊ CONTINUA atendendo até ele assumir. Com assunto_delicado, a conversa fica só com o Jota. Preencha resumo com a intenção, a dúvida exata e o que já foi respondido.", input_schema: { type: "object", properties: { motivo: { type: "string", enum: ["pediu_jota", "assunto_delicado", "outro"], description: "pediu_jota: o cliente quer falar com o Jota. assunto_delicado: reclamação, cliente irritado, cancelamento, sinistro ou emergência (vale mesmo se ele também pediu o Jota). outro: algo que depende do Jota, como desconto, condição comercial ou dúvida que você não sabe responder" }, nome: { type: "string" }, resumo: { type: "string" }, observacoes: { type: "string" }, temperatura: { type: "string", enum: ["quente", "morno", "frio"] } }, required: ["motivo", "resumo"] } },
   { name: "anotar_dados", description: "Anota os dados que o cliente informou (só os que ele disse). Chame sempre que surgir um dado novo.", input_schema: { type: "object", properties: { nome: { type: "string", description: "como o cliente se chama" }, nome_completo: { type: "string" }, veiculo: { type: "string", description: "marca, modelo e ano" }, placa: { type: "string" }, uso: { type: "string", description: "particular, aplicativo, táxi, trabalho..." }, seguro_atual: { type: "string", description: "se tem seguro hoje e quando vence" }, cidade: { type: "string" }, uf: { type: "string" }, cpf: { type: "string" }, email: { type: "string" }, cep: { type: "string" }, numero: { type: "string", description: "número da casa/prédio" }, endereco: { type: "string" }, temperatura: { type: "string", enum: ["quente", "morno", "frio"] } } } },
   { name: "registrar_pergunta", description: "Registra uma dúvida de produto que você não conseguiu responder com segurança, para o Jota responder e ensinar.", input_schema: { type: "object", properties: { pergunta: { type: "string", description: "a pergunta exata do cliente" } }, required: ["pergunta"] } },
   { name: "avisar_jota", description: "Avisa o Jota (notificação) sem passar a conversa, quando um lead quente tirou uma dúvida que você respondeu.", input_schema: { type: "object", properties: { motivo: { type: "string" }, resumo: { type: "string" } }, required: ["resumo"] } },
@@ -73,7 +73,7 @@ Ao gerar a proposta: Básico = colisao false e vidros false; Intermediário = co
 6. Depois que o PDF chegar (aparece no histórico com os valores), pergunte se ficou alguma dúvida na proposta. Se o cliente perguntar valores, use só os que estão na proposta enviada, exatamente como estão. Antes do PDF, não informe valores. Nunca ofereça desconto nem cupom.
 A proposta vai somente no PDF: nunca escreva a proposta por extenso na conversa, com lista de coberturas e valores. Se o cliente perguntar um valor, responda só o valor que ele perguntou.
 Se o cliente disser que não consegue abrir ou ver o PDF, chame enviar_proposta_imagem na hora, sem pedir para ele tentar de novo e sem escrever a proposta no texto.
-7. Se ele quiser outra combinação, gere uma nova proposta. Quando ele disser que quer contratar, chame enviar_link_proposta. Se ele pedir para falar com o Jota em qualquer momento, passe a conversa (passar_para_jota).
+7. Se ele quiser outra combinação, gere uma nova proposta. Quando ele disser que quer contratar, chame enviar_link_proposta. Se ele pedir para falar com o Jota em qualquer momento, chame passar_para_jota.
 Detalhes das coberturas, se o cliente perguntar: assistência 24h com reboque de até 400 km, pane, bateria, pneu, chaveiro e falta de combustível; carro reserva conforme a cobertura contratada (não vale para pane nem para simples ida à oficina); passageiros: R$ 10 mil por morte ou invalidez + até R$ 3 mil de despesas hospitalares; franquia da colisão de 5% (veículos leves nacionais), 8% (uso profissional e camionetas) ou 10% (importados).`;
 
 // chave da cotação automática desligada: o Jota prepara a proposta
@@ -95,7 +95,7 @@ async function prepararProposta(cfg: any, e: any) {
   if (anda?.length) return { ok: false, texto: "A proposta já está sendo preparada. Diga ao cliente que ela chega em instantes." };
   const escolha = { colisao: !!e.colisao, vidros: !!e.vidros };
   const { data: q, error } = await srv.from("loovi_cotacoes").insert({ contato_id: ct.id, escolha, entrada: { ...d, ...escolha, nome: ct.nome || "", veiculo: k?.veiculo || "", simular: !!ct.simulado } }).select("id").single();
-  if (error || !q) return { ok: false, texto: "Não foi possível pedir a proposta agora. Diga que o Jota vai enviar em instantes e passe a conversa para ele." };
+  if (error || !q) return { ok: false, texto: "Não foi possível pedir a proposta agora. Diga que o Jota vai enviar e chame passar_para_jota com motivo outro." };
   await srv.rpc("loovi_proposta_disparar", { p_id: q.id });
   const plano = escolha.colisao && escolha.vidros ? "Completo" : escolha.colisao ? "Melhor custo-benefício" : escolha.vidros ? "Intermediário" : "Básico";
   return { ok: true, plano, texto: `Proposta (${plano}) sendo preparada. Diga ao cliente, em uma frase, que você está montando a proposta em PDF com as coberturas escolhidas e que ela chega aqui em instantes. Não informe valores.` };
@@ -359,7 +359,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
       return `HORÁRIO DE ATENDIMENTO DO JOTA: ${ag.resumo}.` + (ag.folgas.length ? `\nDias sem atendimento: ${ag.folgas.join(", ")}.` : "") +
         `\nHORA ATUAL (Brasília): ${agora}.\nSITUAÇÃO AGORA: ${ag.aberto ? "o Jota está em horário de atendimento" : "o Jota está fora do horário de atendimento"}.` +
         `\nPRÓXIMO ATENDIMENTO DO JOTA: ${ag.proximo}. Ao dizer quando o Jota vai chamar o cliente, use exatamente esse dia e horário; nunca calcule o dia por conta própria.` +
-        (!ag.aberto && cfg.msg_fora ? `\nSe passar a conversa para o Jota agora, fora do horário, avise com esta mensagem (pode adaptar o tom): ${String(cfg.msg_fora).replace(/\{proximo\}/g, ag.proximo)}` : "");
+        (!ag.aberto && cfg.msg_fora ? `\nSó em assunto delicado (a conversa fica com o Jota), fora do horário, avise com esta mensagem (pode adaptar o tom): ${String(cfg.msg_fora).replace(/\{proximo\}/g, ag.proximo)}` : "");
     })() + extraSistema },
   ];
   const msgs: any[] = conversa.map((m) => ({ role: m.role, content: m.role === "user" ? comAnexos(m.content, cfg.anexos) : m.content }));
@@ -450,8 +450,18 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
           if (!cfg.contato.simulado) await srv.rpc("notificar", { p_tipo: "ari_quente", p_dados: { contato: cfg.contato.id, texto: `${cfg.contato.nome || "Cliente"}: ${a.aviso}`.slice(0, 180) } });
         }
       } else if (u.name === "passar_para_jota") {
+        const ag = agenda(cfg.horarios, cfg.folgas), quando = ag.aberto ? "assim que puder" : ag.proximo;
+        if (e.motivo === "assunto_delicado") saida = `A conversa agora fica com o Jota e você não responde mais. Escreva a última mensagem: acolha em uma frase, sem discutir, e diga que o Jota chama por aqui ${quando}. Se for emergência, passe antes os canais oficiais. Não ofereça tirar dúvidas.`;
+        else if (cfg.contato?.quer_jota_em) saida = "O Jota foi avisado de novo. Diga isso em uma frase curta, sem repetir a mensagem anterior, e continue atendendo.";
+        else if (e.motivo === "outro") saida = `O Jota foi avisado. Diga que ele responde esse ponto por aqui ${quando} e continue atendendo o resto normalmente.`;
+        else {
+          const msg = ag.aberto
+            ? "Sem problemas, [nome]! Já avisei o Jota que você quer falar com ele, e ele te chama por aqui assim que puder.\n\nEnquanto isso, se tiver alguma dúvida, é só me perguntar."
+            : `Sem problemas, [nome]! Já avisei o Jota que você quer falar com ele. Ele te chama por aqui ${ag.proximo}.\n\nEnquanto isso, continuo com você. Se surgir alguma dúvida, é só me perguntar.` + (cfg.proposta && !cfg.temProposta ? " Se quiser, também posso adiantar a sua proposta, para vocês já conversarem com os valores em mãos." : "");
+          saida = `O Jota foi avisado e você continua atendendo até ele assumir. Escreva esta mensagem, sem mudar o sentido (troque [nome] pelo nome do cliente, se souber). Se o cliente fez uma pergunta junto, responda também:\n${msg}`;
+        }
         efeitos.push({ tipo: "passar", ...e });
-        eventos.push({ tipo: "passar", texto: "Passou o lead para o Jota" + (e.nome ? ": " + e.nome : ""), detalhe: [e.resumo, e.observacoes].filter(Boolean).join("\n") });
+        eventos.push({ tipo: "passar", texto: (e.motivo === "assunto_delicado" ? "Passou o lead para o Jota" : "Chamou o Jota e continua atendendo") + (e.nome ? ": " + e.nome : ""), detalhe: [e.resumo, e.observacoes].filter(Boolean).join("\n") });
       } else if (u.name === "avisar_jota") {
         efeitos.push({ tipo: "avisar", ...e });
         eventos.push({ tipo: "avisar", texto: "Avisou o Jota: " + (e.motivo || "lead quente"), detalhe: e.resumo || "" });
@@ -580,7 +590,8 @@ Deno.serve(async (req) => {
   cfg.anexos = anexos;
   // cotação automática: chave ligada (clientes reais) ou conversa simulada (teste antes de ligar)
   cfg.proposta = !!(aj?.cotacao_auto || ct.simulado);
-  cfg.contato = { id: ct.id, simulado: !!ct.simulado, nome: ct.nome, whats: ct.whats, crm_id: ct.crm_id };
+  cfg.temProposta = crono.some((m: any) => m.extra?.proposta);
+  cfg.contato = { quer_jota_em: ct.quer_jota_em, id: ct.id, simulado: !!ct.simulado, nome: ct.nome, whats: ct.whats, crm_id: ct.crm_id };
   // agenda: chave ligada e Google conectado (clientes reais) ou conversa simulada
   cfg.agenda = !!(ct.simulado || (aj?.agenda_auto && conectada(cfg)));
   const lista = crono.filter((m) => m.autor !== "sistema").map((m) => {
@@ -615,7 +626,8 @@ Deno.serve(async (req) => {
   const ariJaFalou = (hist || []).some((m: any) => m.autor === "ari");
   const doJota = (hist || []).some((m: any) => m.autor === "jota");
   const extra = (ct.nome ? `\nNome do contato no WhatsApp: ${ct.nome}.` : "") +
-    (doJota ? "\nAs mensagens marcadas como do Jota foram escritas ou enviadas por ele (inclusive modelos com botões). Continue a partir delas, sem repetir o que ele já disse. Se o cliente pedir algo que só o Jota pode fazer, como enviar os valores de uma cotação já pronta, diga que o Jota envia em seguida e passe a conversa para ele." : "") +
+    (doJota ? "\nAs mensagens marcadas como do Jota foram escritas ou enviadas por ele (inclusive modelos com botões). Continue a partir delas, sem repetir o que ele já disse. Se o cliente pedir algo que só o Jota pode fazer, como enviar os valores de uma cotação já pronta, diga que o Jota envia e chame passar_para_jota com motivo outro." : "") +
+    (ct.quer_jota_em ? "\nO JOTA JÁ FOI AVISADO de que este cliente quer falar com ele, mas ainda não assumiu. Continue tirando as dúvidas, sem insistir na venda. Não repita que o Jota vai chamar, a não ser que o cliente pergunte. Se ele pedir o Jota de novo, chame passar_para_jota outra vez. Se virar reclamação, irritação, cancelamento ou sinistro, chame passar_para_jota com motivo assunto_delicado." : "") +
     (!ariJaFalou && doJota ? "\nEsta é a sua primeira mensagem nesta conversa: apresente-se como assistente virtual do Jota." : "");
   const r: any = await gerarAuto(chave, conversa, modelo, cfg, extra + (cfg.agenda ? contextoAgenda(await agendamentoAtual(srv, cfg, ct)) : ""));
   if (r.erro) return json(r, 502);
@@ -691,10 +703,12 @@ Deno.serve(async (req) => {
     }
     if (real && ef.tipo === "passar") {
       if (["quente", "morno", "frio"].includes(ef.temperatura)) muda.temperatura = ef.temperatura;
-      muda.estado = "passado"; if (ef.resumo) muda.resumo = String(ef.resumo).slice(0, 1000); if (ef.nome && !ct.nome) muda.nome = String(ef.nome).slice(0, 80);
+      const fica = ef.motivo !== "assunto_delicado"; // o Ari continua até o Jota assumir
+      if (fica) muda.quer_jota_em = new Date().toISOString(); else muda.estado = "passado";
+      if (ef.resumo) muda.resumo = String(ef.resumo).slice(0, 1000); if (ef.nome && !ct.nome) muda.nome = String(ef.nome).slice(0, 80);
       await srv.from("ari_contatos").update({ nome: muda.nome || ct.nome, resumo: muda.resumo ?? ct.resumo }).eq("id", ct.id);
       const { data: lid } = await srv.rpc("ari_criar_lead", { p_contato: ct.id, p_resumo: ef.resumo || "", p_temp: muda.temperatura || ct.temperatura || "" });
-      add({ direcao: "int", autor: "sistema", tipo: "outro", texto: "O Ari passou a conversa para você" + (ef.observacoes ? " (" + ef.observacoes + ")" : "") + (lid ? ". O lead entrou no Funil." : "."), status: "interna" });
+      add({ direcao: "int", autor: "sistema", tipo: "outro", texto: (fica ? (ef.motivo === "outro" ? "O Ari precisa de você nesta conversa" : "O cliente quer falar com você") + ", e o Ari continua atendendo até você assumir" : "O Ari passou a conversa para você") + (ef.observacoes ? " (" + ef.observacoes + ")" : "") + (lid ? ". O lead entrou no Funil." : "."), status: "interna" });
       await srv.rpc("notificar", { p_tipo: "ari_lead", p_dados: { contato: ct.id, texto: `${muda.nome || ct.nome || "Cliente"}: ${String(ef.resumo || "quer falar com você").slice(0, 140)}` } });
       continue;
     }
@@ -707,8 +721,10 @@ Deno.serve(async (req) => {
     if (real && ef.tipo === "apagar") { muda.apagar = true; continue; }
     if (ef.tipo === "passar") {
       if (["quente", "morno", "frio"].includes(ef.temperatura)) muda.temperatura = ef.temperatura;
-      muda.estado = "passado"; if (ef.resumo) muda.resumo = String(ef.resumo).slice(0, 1000); if (ef.nome && !ct.nome) muda.nome = String(ef.nome).slice(0, 80);
-      add({ direcao: "int", autor: "sistema", tipo: "outro", texto: "O Ari passou a conversa para você" + (ef.observacoes ? " (" + ef.observacoes + ")" : "") + ". Na conexão real, o lead entraria no Funil e você receberia uma notificação.", status: "interna" });
+      const fica = ef.motivo !== "assunto_delicado";
+      if (fica) muda.quer_jota_em = new Date().toISOString(); else muda.estado = "passado";
+      if (ef.resumo) muda.resumo = String(ef.resumo).slice(0, 1000); if (ef.nome && !ct.nome) muda.nome = String(ef.nome).slice(0, 80);
+      add({ direcao: "int", autor: "sistema", tipo: "outro", texto: (fica ? (ef.motivo === "outro" ? "O Ari precisa de você nesta conversa" : "O cliente quer falar com você") + ", e o Ari continua atendendo até você assumir" : "O Ari passou a conversa para você") + (ef.observacoes ? " (" + ef.observacoes + ")" : "") + ". Na conexão real, o lead entraria no Funil e você receberia uma notificação.", status: "interna" });
     } else if (ef.tipo === "avisar") {
       if (ef.resumo) muda.resumo = String(ef.resumo).slice(0, 1000);
       add({ direcao: "int", autor: "sistema", tipo: "outro", texto: "O Ari te avisou: " + (ef.motivo || "lead quente") + ". Na conexão real, chegaria uma notificação no seu celular.", status: "interna" });
