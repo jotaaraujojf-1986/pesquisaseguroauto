@@ -6,6 +6,7 @@
 //    Cliente real (etapa 3): chamado pela função whatsapp (cabeçalho x-ari-interno) e a
 //    resposta é enviada pelo WhatsApp (API oficial da Meta).
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { agendamentoAtual, agendar, apagarAgenda, cancelar, conectada, contextoAgenda, FERR_AGENDA, REGRAS_AGENDA, testarAgenda, verHorarios } from "./agenda.ts";
 
 const URL_SB = Deno.env.get("SUPABASE_URL")!;
 const srv = createClient(URL_SB, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
@@ -352,7 +353,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
     : "";
   const agora = new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", weekday: "long", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
   const system = [
-    { type: "text", text: (cfg.instrucoes || "") + aprovadas + (cfg.proposta ? REGRAS_PROPOSTA : REGRAS_SEM_PROPOSTA), cache_control: { type: "ephemeral" } },
+    { type: "text", text: (cfg.instrucoes || "") + aprovadas + (cfg.proposta ? REGRAS_PROPOSTA : REGRAS_SEM_PROPOSTA) + (cfg.agenda ? REGRAS_AGENDA : ""), cache_control: { type: "ephemeral" } },
     { type: "text", text: (() => {
       const ag = agenda(cfg.horarios, cfg.folgas);
       return `HORÁRIO DE ATENDIMENTO DO JOTA: ${ag.resumo}.` + (ag.folgas.length ? `\nDias sem atendimento: ${ag.folgas.join(", ")}.` : "") +
@@ -372,7 +373,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
       r = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "x-api-key": chave, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-        body: JSON.stringify({ model: modelo, max_tokens: 2048, system, tools: [...FERRAMENTAS.filter((f) => !cfg.proposta || f.name !== "enviar_link_cotacao"), ...(cfg.proposta ? FERR_PROPOSTA : []), ...(podeEscalar ? [ESCALAR] : [])], messages: msgs }),
+        body: JSON.stringify({ model: modelo, max_tokens: 2048, system, tools: [...FERRAMENTAS.filter((f) => !cfg.proposta || f.name !== "enviar_link_cotacao"), ...(cfg.proposta ? FERR_PROPOSTA : []), ...(cfg.agenda ? FERR_AGENDA : []), ...(podeEscalar ? [ESCALAR] : [])], messages: msgs }),
       });
     } catch (_) { return { erro: "Não foi possível falar com a IA agora." }; }
     const d = await r.json().catch(() => ({}));
@@ -437,6 +438,16 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
           saida = "O link oficial ainda não está pronto. Diga ao cliente que o Jota envia o link para contratar em instantes. Continue atendendo (não passe a conversa).";
           efeitos.push({ tipo: "avisar", motivo: "cliente quer contratar", resumo: "Cliente quer contratar: gere o link da proposta no Escritório Virtual, cole no card do lead e envie." });
           eventos.push({ tipo: "avisar", texto: "Cliente quer contratar e o link ainda não está no card: Jota avisado" });
+        }
+      } else if (cfg.agenda && ["ver_horarios", "agendar", "cancelar_agendamento"].includes(u.name)) {
+        const a: any = u.name === "ver_horarios" ? await verHorarios(srv, cfg, cfg.contato, e) : u.name === "agendar" ? await agendar(srv, cfg, cfg.contato, e) : await cancelar(srv, cfg, cfg.contato);
+        saida = a.texto;
+        eventos.push({ tipo: "agenda", texto: a.falhou ? "Agenda não respondeu: " + a.motivo : a.aviso || (u.name === "ver_horarios" && a.ok ? `Consultou a agenda · ${a.n} opções` : a.repetido ? "Horário já estava marcado" : "Agenda: não marcado") });
+        if (a.falhou) efeitos.push({ tipo: "avisar", motivo: "a agenda não respondeu", resumo: "Cliente quer agendar e a agenda não respondeu: confirme o horário com ele." });
+        if (a.aviso) {
+          efeitos.push({ tipo: "agenda", texto: a.aviso });
+          // avisa na hora: o compromisso já existe, mesmo que esta resposta seja descartada por chegar outra mensagem
+          if (!cfg.contato.simulado) await srv.rpc("notificar", { p_tipo: "ari_quente", p_dados: { contato: cfg.contato.id, texto: `${cfg.contato.nome || "Cliente"}: ${a.aviso}`.slice(0, 180) } });
         }
       } else if (u.name === "passar_para_jota") {
         efeitos.push({ tipo: "passar", ...e });
@@ -510,10 +521,11 @@ Deno.serve(async (req) => {
   try { corpo = await req.json(); } catch { return json({ erro: "Envio inválido." }, 400); }
 
   const [{ data: aj }, { data: cf }] = await Promise.all([
-    srv.from("ari_ajustes").select("instrucoes, modelo, horarios, folgas, msg_fora, ligado, digitando_s, cotacao_auto").eq("id", 1).single(),
+    srv.from("ari_ajustes").select("instrucoes, modelo, horarios, folgas, msg_fora, ligado, digitando_s, cotacao_auto, agenda_auto, agenda_google_id, agenda_ocupado_ids").eq("id", 1).single(),
     srv.from("config").select("loovi_link, loovi_link_meta").eq("id", 1).single(),
   ]);
-  const cfg: any = { instrucoes: aj?.instrucoes, horarios: aj?.horarios, folgas: aj?.folgas, msg_fora: aj?.msg_fora, loovi_link: cf?.loovi_link_meta || cf?.loovi_link }; // o Ari usa o link das campanhas da Meta
+  const cfg: any = { instrucoes: aj?.instrucoes, horarios: aj?.horarios, folgas: aj?.folgas, msg_fora: aj?.msg_fora, agenda_google_id: aj?.agenda_google_id, agenda_ocupado_ids: aj?.agenda_ocupado_ids, loovi_link: cf?.loovi_link_meta || cf?.loovi_link }; // o Ari usa o link das campanhas da Meta
+  if (corpo.acao === "agenda_teste") return json(await testarAgenda(cfg));
   if (!cfg.instrucoes) return json({ erro: "As instruções do Ari estão vazias. Preencha em Ajustes." }, 400);
   const valido = (m: string) => m === "auto" || !!MODELOS[m];
   const modelo = valido(corpo.modelo) ? corpo.modelo : (valido(aj?.modelo) ? aj!.modelo : "auto");
@@ -569,6 +581,8 @@ Deno.serve(async (req) => {
   // cotação automática: chave ligada (clientes reais) ou conversa simulada (teste antes de ligar)
   cfg.proposta = !!(aj?.cotacao_auto || ct.simulado);
   cfg.contato = { id: ct.id, simulado: !!ct.simulado, nome: ct.nome, whats: ct.whats, crm_id: ct.crm_id };
+  // agenda: chave ligada e Google conectado (clientes reais) ou conversa simulada
+  cfg.agenda = !!(ct.simulado || (aj?.agenda_auto && conectada(cfg)));
   const lista = crono.filter((m) => m.autor !== "sistema").map((m) => {
     if (m.autor === "cliente") {
       if (m.tipo === "audio") {
@@ -603,7 +617,7 @@ Deno.serve(async (req) => {
   const extra = (ct.nome ? `\nNome do contato no WhatsApp: ${ct.nome}.` : "") +
     (doJota ? "\nAs mensagens marcadas como do Jota foram escritas ou enviadas por ele (inclusive modelos com botões). Continue a partir delas, sem repetir o que ele já disse. Se o cliente pedir algo que só o Jota pode fazer, como enviar os valores de uma cotação já pronta, diga que o Jota envia em seguida e passe a conversa para ele." : "") +
     (!ariJaFalou && doJota ? "\nEsta é a sua primeira mensagem nesta conversa: apresente-se como assistente virtual do Jota." : "");
-  const r: any = await gerarAuto(chave, conversa, modelo, cfg, extra);
+  const r: any = await gerarAuto(chave, conversa, modelo, cfg, extra + (cfg.agenda ? contextoAgenda(await agendamentoAtual(srv, cfg, ct)) : ""));
   if (r.erro) return json(r, 502);
   const descartar = async () => {
     await srv.from("ari_uso").insert({ origem: "whatsapp", contato_id: ct.id, modelo: r.modelo, tokens_entrada: r.uso.entrada + r.uso.cacheGrava, tokens_cache: r.uso.cache, tokens_saida: r.uso.saida, custo_usd: r.uso.custo_usd.toFixed(5) });
@@ -666,6 +680,10 @@ Deno.serve(async (req) => {
       if (["quente", "morno", "frio"].includes(temperatura)) muda.temperatura = temperatura;
       continue;
     }
+    if (ef.tipo === "agenda") {
+      add({ direcao: "int", autor: "sistema", tipo: "outro", texto: ef.texto + (real ? "." : conectada(cfg) ? ". Teste: aparece na agenda com [TESTE] e não ocupa o horário." : ". Exemplo: o Google ainda não está conectado."), status: "interna" });
+      continue;
+    }
     if (ef.tipo === "pergunta") {
       if (ef.pergunta) await srv.from("ari_perguntas").insert({ contato_id: ct.id, quem: muda.nome || ct.nome || "Cliente", pergunta: ef.pergunta, origem: ct.simulado ? "teste" : "conversa" });
       if (real && ef.pergunta) await srv.rpc("notificar", { p_tipo: "ari_pergunta", p_dados: { contato: ct.id, texto: `${muda.nome || ct.nome || "Cliente"} perguntou: ${String(ef.pergunta).slice(0, 120)}` } });
@@ -702,6 +720,7 @@ Deno.serve(async (req) => {
   if (muda.apagar) {
     // LGPD: depois de enviar a despedida, apaga conversa e dados e não volta a chamar
     delete muda.apagar;
+    if (!await apagarAgenda(srv, cfg, ct.id)) await srv.rpc("notificar", { p_tipo: "ari_quente", p_dados: { contato: ct.id, texto: "Um cliente pediu para apagar os dados e o compromisso não saiu do Google. Apague na agenda Atendimentos Ari." } });
     await srv.from("ari_mensagens").delete().eq("contato_id", ct.id);
     await srv.from("ari_cotacao").delete().eq("contato_id", ct.id);
     Object.assign(muda, { estado: "encerrado", nao_contatar: true, nome: null, resumo: null, temperatura: null });
