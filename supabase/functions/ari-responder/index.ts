@@ -26,6 +26,7 @@ const FERRAMENTAS = [
   { name: "passar_para_jota", description: "Chama o Jota para a conversa. Com motivo pediu_jota ou outro, o Jota é avisado e VOCÊ CONTINUA atendendo até ele assumir. Com assunto_delicado, a conversa fica só com o Jota. Preencha resumo com a intenção, a dúvida exata e o que já foi respondido.", input_schema: { type: "object", properties: { motivo: { type: "string", enum: ["pediu_jota", "assunto_delicado", "outro"], description: "pediu_jota: o cliente quer falar com o Jota. assunto_delicado: reclamação, cliente irritado, cancelamento, sinistro ou emergência (vale mesmo se ele também pediu o Jota). outro: algo que depende do Jota, como desconto, condição comercial ou dúvida que você não sabe responder" }, nome: { type: "string" }, resumo: { type: "string" }, observacoes: { type: "string" }, temperatura: { type: "string", enum: ["quente", "morno", "frio"] } }, required: ["motivo", "resumo"] } },
   { name: "anotar_dados", description: "Anota os dados que o cliente informou (só os que ele disse). Chame sempre que surgir um dado novo.", input_schema: { type: "object", properties: { nome: { type: "string", description: "como o cliente se chama" }, nome_completo: { type: "string" }, veiculo: { type: "string", description: "marca, modelo e ano" }, placa: { type: "string" }, uso: { type: "string", description: "particular, aplicativo, táxi, trabalho..." }, seguro_atual: { type: "string", description: "se tem seguro hoje e quando vence" }, cidade: { type: "string" }, uf: { type: "string" }, cpf: { type: "string" }, email: { type: "string" }, cep: { type: "string" }, numero: { type: "string", description: "número da casa/prédio" }, endereco: { type: "string" }, temperatura: { type: "string", enum: ["quente", "morno", "frio"] } } } },
   { name: "registrar_pergunta", description: "Registra uma dúvida de produto que você não conseguiu responder com segurança, para o Jota responder e ensinar.", input_schema: { type: "object", properties: { pergunta: { type: "string", description: "a pergunta exata do cliente" } }, required: ["pergunta"] } },
+  { name: "cliente_pagou", description: "Use quando o cliente disser que pagou ou concluiu a contratação. Avisa o Jota e devolve a mensagem de parabéns. Não use se o pagamento foi recusado, deu erro ou se ele ainda vai pagar (nesses casos, avisar_jota se precisar).", input_schema: { type: "object", properties: { resumo: { type: "string" } }, required: ["resumo"] } },
   { name: "avisar_jota", description: "Avisa o Jota (notificação) sem passar a conversa, quando um lead quente tirou uma dúvida que você respondeu.", input_schema: { type: "object", properties: { motivo: { type: "string" }, resumo: { type: "string" } }, required: ["resumo"] } },
   { name: "apagar_dados", description: "Apaga os dados do cliente após ele confirmar com APAGAR.", input_schema: { type: "object", properties: {} } },
 ];
@@ -48,6 +49,16 @@ const PLANOS_LISTA = [
 ];
 // conversa simulada: no lugar do link da Loovi, uma página que explica que é só um exemplo
 const LINK_EXEMPLO = "https://jotaaraujo.vercel.app/link-de-exemplo.html";
+// quando o cliente diz que pagou: o Ari escreve os parabéns e o sistema envia os passos logo depois, uma vez por conversa (textos aprovados pelo Jota)
+const PARABENS = `Parabéns pela decisão, [nome]! 🎉 Você deu um passo importante para proteger o seu carro.
+
+O Jota e eu estamos à disposição para qualquer dúvida.`;
+const POS_PAGAMENTO = `Para ativar o seu seguro, faltam só 3 passos:
+1. Baixe o aplicativo da Loovi
+2. Envie os documentos e as fotos do carro
+3. Aguarde a aprovação. O seguro só começa a valer depois dela.
+
+Se travar em alguma etapa, me chame por aqui.`;
 // vai logo depois do link para contratar, uma vez por conversa (texto aprovado pelo Jota)
 const POS_LINK = `Depois do pagamento, você vai receber uma confirmação da Loovi por e-mail, SMS ou WhatsApp, com a orientação para baixar o aplicativo (Android ou iPhone).
 
@@ -368,6 +379,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
   const eventos: any[] = [], efeitos: any[] = [];
   const uso = { entrada: 0, cache: 0, cacheGrava: 0, saida: 0 };
   let linkEnviado = false, linkProposta: string | null = null, imagemPlanos: string | null = null, imagensProposta: { path: string; url: string }[] = [], final = "", buscas = 0, cortada = true;
+  let posPagamento = false;
 
   for (let rodada = 0; rodada < 6; rodada++) {
     let r: Response;
@@ -465,6 +477,14 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
         }
         efeitos.push({ tipo: "passar", ...e });
         eventos.push({ tipo: "passar", texto: (e.motivo === "assunto_delicado" ? "Passou o lead para o Jota" : "Chamou o Jota e continua atendendo") + (e.nome ? ": " + e.nome : ""), detalhe: [e.resumo, e.observacoes].filter(Boolean).join("\n") });
+      } else if (u.name === "cliente_pagou") {
+        if (cfg.jaParabens || posPagamento) saida = "Os parabéns e os próximos passos já foram enviados nesta conversa. Não repita: responda só ao que o cliente disse.";
+        else {
+          posPagamento = true;
+          efeitos.push({ tipo: "avisar", motivo: "cliente disse que pagou", resumo: e.resumo });
+          eventos.push({ tipo: "avisar", texto: "Avisou o Jota: cliente disse que pagou", detalhe: e.resumo || "" });
+          saida = `O Jota já foi avisado: não chame avisar_jota por isso. Escreva esta mensagem, sem mudar o texto e mantendo o emoji (troque [nome] pelo nome do cliente, se souber):\n${PARABENS}\n\nLogo depois da sua, o sistema envia sozinho os passos para ativar o seguro: não escreva os passos. Se o cliente fez uma pergunta junto, responda também. Você não consegue ver o pagamento: não diga que ele foi aprovado nem que o carro já está protegido.`;
+        }
       } else if (u.name === "avisar_jota") {
         efeitos.push({ tipo: "avisar", ...e });
         eventos.push({ tipo: "avisar", texto: "Avisou o Jota: " + (e.motivo || "lead quente"), detalhe: e.resumo || "" });
@@ -519,7 +539,7 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
   if (linkProposta) corpoTxt = corpoTxt.split(linkProposta).join("");
   corpoTxt = corpoTxt.trim();
   const custo = (uso.entrada * preco.entrada + uso.cache * preco.cacheLe + uso.cacheGrava * preco.cacheGrava + uso.saida * preco.saida) / 1e6;
-  return { texto: corpoTxt, bruto: final, botoes: lista ? [] : botoes, lista, imagem: imagemPlanos, imagensProposta, link: linkProposta || (linkEnviado ? cfg.loovi_link : null), posLink: !!linkProposta, eventos, efeitos, modelo, buscas, cortada, uso: { ...uso, custo_usd: custo } };
+  return { texto: corpoTxt, bruto: final, botoes: lista ? [] : botoes, lista, imagem: imagemPlanos, imagensProposta, link: linkProposta || (linkEnviado ? cfg.loovi_link : null), posLink: !!linkProposta, posPagamento, eventos, efeitos, modelo, buscas, cortada, uso: { ...uso, custo_usd: custo } };
 }
 
 Deno.serve(async (req) => {
@@ -601,6 +621,7 @@ Deno.serve(async (req) => {
   cfg.anexos = anexos;
   // cotação automática: chave ligada (clientes reais) ou conversa simulada (teste antes de ligar)
   cfg.proposta = !!(aj?.cotacao_auto || ct.simulado);
+  cfg.jaParabens = crono.some((m: any) => m.extra?.pos_pagamento);
   cfg.temProposta = crono.some((m: any) => m.extra?.proposta);
   cfg.contato = { quer_jota_em: ct.quer_jota_em, id: ct.id, simulado: !!ct.simulado, nome: ct.nome, whats: ct.whats, crm_id: ct.crm_id };
   // agenda: chave ligada e Google conectado (clientes reais) ou conversa simulada
@@ -664,6 +685,7 @@ Deno.serve(async (req) => {
   if (r.link) add({ direcao: "out", autor: "ari", tipo: "texto", texto: r.link, status: "simulada", extra: { link: true } });
   if (r.link === LINK_EXEMPLO) add({ direcao: "int", autor: "sistema", tipo: "outro", texto: "Link de exemplo. Na conexão real, vai o link da Loovi com as coberturas escolhidas.", status: "interna" });
   if (r.posLink && !crono.some((m: any) => m.extra?.pos_link)) add({ direcao: "out", autor: "ari", tipo: "texto", texto: POS_LINK, status: "simulada", extra: { pos_link: true } });
+  if (r.posPagamento) add({ direcao: "out", autor: "ari", tipo: "texto", texto: POS_PAGAMENTO, status: "simulada", extra: { pos_pagamento: true } });
 
   if (real) {
     // o Jota pode ter assumido enquanto o Ari pensava
