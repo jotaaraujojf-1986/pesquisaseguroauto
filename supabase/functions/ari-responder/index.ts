@@ -19,6 +19,7 @@ const MODELOS: Record<string, { entrada: number; saida: number; cacheLe: number;
   "claude-haiku-5-5": { entrada: 0.1, saida: 0.5, cacheLe: 0.01, cacheGrava: 0.125 },
 };
 
+const PERDA: Record<string, string> = { preco: "achou caro", outro_seguro: "fechou com outro seguro", sem_interesse: "sem interesse agora", sem_carro: "vendeu o carro ou está sem carro", nao_aceito: "veículo não aceito", outro: "outro motivo" };
 const FERRAMENTAS = [
   { name: "buscar_documentos", description: "Busca trechos nos documentos oficiais em uso (contrato Loovi, regras de utilização, condições gerais LTI e outros que o Jota enviou). Use palavras-chave em português.", input_schema: { type: "object", properties: { consulta: { type: "string" } }, required: ["consulta"] } },
   { name: "consultar_veiculo", description: "Verifica se a marca/modelo aparece na lista de Veículos Restritos ou na Tabela de Veículos Diferenciados.", input_schema: { type: "object", properties: { marca: { type: "string" }, modelo: { type: "string" } }, required: ["marca", "modelo"] } },
@@ -27,6 +28,7 @@ const FERRAMENTAS = [
   { name: "anotar_dados", description: "Anota os dados que o cliente informou (só os que ele disse). Chame sempre que surgir um dado novo.", input_schema: { type: "object", properties: { nome: { type: "string", description: "como o cliente se chama" }, nome_completo: { type: "string" }, veiculo: { type: "string", description: "marca, modelo e ano" }, placa: { type: "string" }, uso: { type: "string", description: "particular, aplicativo, táxi, trabalho..." }, seguro_atual: { type: "string", description: "se tem seguro hoje e quando vence" }, cidade: { type: "string" }, uf: { type: "string" }, cpf: { type: "string" }, email: { type: "string" }, cep: { type: "string" }, numero: { type: "string", description: "número da casa/prédio" }, endereco: { type: "string" }, temperatura: { type: "string", enum: ["quente", "morno", "frio"] } } } },
   { name: "registrar_pergunta", description: "Registra uma dúvida de produto que você não conseguiu responder com segurança, para o Jota responder e ensinar.", input_schema: { type: "object", properties: { pergunta: { type: "string", description: "a pergunta exata do cliente" } }, required: ["pergunta"] } },
   { name: "cliente_pagou", description: "Use quando o cliente disser que pagou ou concluiu a contratação. Avisa o Jota e devolve a mensagem de parabéns. Não use se o pagamento foi recusado, deu erro ou se ele ainda vai pagar (nesses casos, avisar_jota se precisar).", input_schema: { type: "object", properties: { resumo: { type: "string" } }, required: ["resumo"] } },
+  { name: "sugerir_perda", description: "Use quando o cliente disser CLARAMENTE que não vai contratar (fechou com outro, achou caro e não quer seguir, vendeu o carro, não tem interesse, veículo não aceito). Sugere ao Jota marcar o lead como perdido; ele decide. NÃO use para dúvida, 'vou pensar', pedido de prazo, silêncio ou 'não' a uma única pergunta.", input_schema: { type: "object", properties: { motivo: { type: "string", enum: ["preco", "outro_seguro", "sem_interesse", "sem_carro", "nao_aceito", "outro"] }, resumo: { type: "string", description: "o que o cliente disse, em uma frase" } }, required: ["motivo", "resumo"] } },
   { name: "avisar_jota", description: "Avisa o Jota (notificação) sem passar a conversa, quando um lead quente tirou uma dúvida que você respondeu.", input_schema: { type: "object", properties: { motivo: { type: "string" }, resumo: { type: "string" } }, required: ["resumo"] } },
   { name: "apagar_dados", description: "Apaga os dados do cliente após ele confirmar com APAGAR.", input_schema: { type: "object", properties: {} } },
 ];
@@ -485,6 +487,10 @@ async function gerar(chave: string, conversa: { role: string; content: string }[
           eventos.push({ tipo: "avisar", texto: "Avisou o Jota: cliente disse que pagou", detalhe: e.resumo || "" });
           saida = `O Jota já foi avisado: não chame avisar_jota por isso. Escreva esta mensagem, sem mudar o texto e mantendo o emoji (troque [nome] pelo nome do cliente, se souber):\n${PARABENS}\n\nEla vai como legenda da imagem de parabéns, que o sistema envia junto. Logo depois, o sistema envia sozinho os passos para ativar o seguro: não escreva os passos. Se o cliente fez uma pergunta junto, responda também. Você não consegue ver o pagamento: não diga que ele foi aprovado nem que o carro já está protegido.`;
         }
+      } else if (u.name === "sugerir_perda") {
+        efeitos.push({ tipo: "perda", motivo: String(e.motivo || "outro"), resumo: String(e.resumo || "") });
+        eventos.push({ tipo: "perda", texto: "Sugeriu marcar como perdido: " + (PERDA[e.motivo] || PERDA.outro), detalhe: e.resumo || "" });
+        saida = "Anotado para o Jota. Despeça-se com gentileza em uma ou duas frases, sem insistir nem oferecer desconto, e deixe a porta aberta para quando ele quiser. Não diga que o lead foi marcado como perdido.";
       } else if (u.name === "avisar_jota") {
         efeitos.push({ tipo: "avisar", ...e });
         eventos.push({ tipo: "avisar", texto: "Avisou o Jota: " + (e.motivo || "lead quente"), detalhe: e.resumo || "" });
@@ -728,6 +734,12 @@ Deno.serve(async (req) => {
       if (["quente", "morno", "frio"].includes(temperatura)) muda.temperatura = temperatura;
       continue;
     }
+    if (ef.tipo === "perda") {
+      const { data: ok, error } = real ? await srv.rpc("ari_sugerir_perda", { p_contato: ct.id, p_motivo: ef.motivo, p_obs: ef.resumo }) : { data: true, error: null };
+      if (error) console.error("sugerir_perda", error.message);
+      if (ok) add({ direcao: "int", autor: "sistema", tipo: "outro", texto: `O Ari sugere marcar como perdido: ${PERDA[ef.motivo] || PERDA.outro}. ` + (real ? "Confirme no card do lead." : "Na conexão real, você confirmaria no card do lead."), status: "interna" });
+      continue;
+    }
     if (ef.tipo === "agenda") {
       add({ direcao: "int", autor: "sistema", tipo: "outro", texto: ef.texto + (real ? "." : conectada(cfg) ? ". Teste: aparece na agenda com [TESTE] e não ocupa o horário." : ". Exemplo: o Google ainda não está conectado."), status: "interna" });
       continue;
@@ -744,7 +756,7 @@ Deno.serve(async (req) => {
       if (ef.resumo) muda.resumo = String(ef.resumo).slice(0, 1000); if (ef.nome && !ct.nome) muda.nome = String(ef.nome).slice(0, 80);
       await srv.from("ari_contatos").update({ nome: muda.nome || ct.nome, resumo: muda.resumo ?? ct.resumo }).eq("id", ct.id);
       const { data: lid } = await srv.rpc("ari_criar_lead", { p_contato: ct.id, p_resumo: ef.resumo || "", p_temp: muda.temperatura || ct.temperatura || "" });
-      add({ direcao: "int", autor: "sistema", tipo: "outro", texto: (fica ? (ef.motivo === "outro" ? "O Ari precisa de você nesta conversa" : "O cliente quer falar com você") + ". O Ari continua atendendo até você assumir" : "O Ari passou a conversa para você") + (ef.observacoes ? " (" + ef.observacoes + ")" : "") + (lid ? ". O lead entrou no Funil." : "."), status: "interna" });
+      add({ direcao: "int", autor: "sistema", tipo: "outro", texto: (fica ? (ef.motivo === "outro" ? "O Ari precisa de você nesta conversa" : "O cliente quer falar com você") + ". O Ari continua atendendo até você assumir" : "O Ari passou a conversa para você") + (ef.observacoes ? " (" + ef.observacoes + ")" : "") + (lid ? ". O lead está no Funil." : "."), status: "interna" });
       await srv.rpc("notificar", { p_tipo: "ari_lead", p_dados: { contato: ct.id, texto: `${muda.nome || ct.nome || "Cliente"}: ${String(ef.resumo || "quer falar com você").slice(0, 140)}` } });
       continue;
     }
@@ -775,6 +787,11 @@ Deno.serve(async (req) => {
     if (!await apagarAgenda(srv, cfg, ct.id)) await srv.rpc("notificar", { p_tipo: "ari_quente", p_dados: { contato: ct.id, texto: "Um cliente pediu para apagar os dados e o compromisso não saiu do Google. Apague na agenda Atendimentos Ari." } });
     await srv.from("ari_mensagens").delete().eq("contato_id", ct.id);
     await srv.from("ari_cotacao").delete().eq("contato_id", ct.id);
+    // o lead que nasceu desta conversa também sai do funil (venda fechada fica: é registro do contrato)
+    if (real && ct.crm_id) {
+      const { error } = await srv.from("crm").delete().eq("id", ct.crm_id).eq("origem", "ari").neq("status", "fechado");
+      if (error) console.error("apagar lead", error.message);
+    }
     Object.assign(muda, { estado: "encerrado", nao_contatar: true, nome: null, resumo: null, temperatura: null });
     linhas.length = 0;
     add({ direcao: "int", autor: "sistema", tipo: "outro", texto: "O cliente pediu para apagar os dados. A conversa e os dados da cotação foram apagados.", status: "interna" });
