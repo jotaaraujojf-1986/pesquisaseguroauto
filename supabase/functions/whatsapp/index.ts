@@ -67,8 +67,30 @@ function conteudoMsg(m: any): { tipo: string; texto: string } {
   return { tipo: "outro", texto: "Mensagem que o app não mostra (" + m.type + ")" };
 }
 
-// áudio do cliente -> texto (OpenAI). Guarda a transcrição na própria mensagem.
-async function transcrever(msgId: string, mediaId: string) {
+// preço de tabela da OpenAI, em US$ (estimativa para o painel; conferido em 27/12/2026)
+const POR_MINUTO: Record<string, number> = { "gpt-4o-mini-transcribe": 0.003, "whisper-1": 0.006, "gpt-transcribe": 0.0045 };
+// duração do áudio do WhatsApp (ogg/opus): posição final gravada na última página, a 48 mil por segundo
+function segundosOgg(b: Uint8Array): number {
+  for (let i = b.length - 14; i >= 0; i--) {
+    if (b[i] === 0x4f && b[i + 1] === 0x67 && b[i + 2] === 0x67 && b[i + 3] === 0x53) {
+      const s = Number(new DataView(b.buffer, b.byteOffset + i + 6, 8).getBigInt64(0, true)) / 48000;
+      return s > 0 && s < 36000 ? s : 0;
+    }
+  }
+  return 0;
+}
+function gastoAudio(modelo: string, uso: any, bytes: Uint8Array) {
+  // sem a duração no arquivo: usa a que a OpenAI devolveu ou calcula pelo tamanho (cerca de 2 KB por segundo)
+  const segundos = segundosOgg(bytes) || Number(uso?.seconds || 0) || bytes.length / 2000;
+  const t = uso?.input_token_details;
+  const custo = modelo === "gpt-4o-mini-transcribe" && t?.audio_tokens != null
+    ? (t.audio_tokens * 3 + (t.text_tokens || 0) * 1.25 + (uso.output_tokens || 0) * 5) / 1e6
+    : (segundos / 60) * (POR_MINUTO[modelo] ?? 0.006);
+  return { segundos, custo };
+}
+
+// áudio do cliente -> texto (OpenAI). Guarda a transcrição na própria mensagem e o gasto em ari_uso.
+async function transcrever(msgId: string, mediaId: string, contatoId: string) {
   const chave = env("OPENAI_API_KEY");
   if (!chave || !conectado()) return;
   try {
@@ -79,17 +101,25 @@ async function transcrever(msgId: string, mediaId: string) {
     if (!r2.ok) throw new Error("não deu para baixar o áudio");
     const mime = String(info.mime_type || "audio/ogg").split(";")[0].trim();
     const ext = mime.includes("mpeg") ? "mp3" : mime.includes("mp4") || mime.includes("aac") ? "m4a" : mime.includes("amr") ? "amr" : "ogg";
-    const audio = new Blob([await r2.arrayBuffer()], { type: mime });
+    const bytes = new Uint8Array(await r2.arrayBuffer());
+    const audio = new Blob([bytes], { type: mime });
     let texto = "", erro = "";
-    for (const modelo of [env("OPENAI_TRANSCRICAO_MODELO") || "gpt-4o-mini-transcribe", "whisper-1"]) {
+    // a OpenAI desliga os dois primeiros em 26/02/2027; o gpt-transcribe fica de reserva para o áudio não parar
+    for (const modelo of [env("OPENAI_TRANSCRICAO_MODELO") || "gpt-4o-mini-transcribe", "whisper-1", "gpt-transcribe"]) {
       const f = new FormData();
       f.append("file", audio, `audio.${ext}`);
       f.append("model", modelo);
-      f.append("language", "pt");
+      if (modelo !== "gpt-transcribe") f.append("language", "pt"); // o modelo novo não aceita este campo
       f.append("response_format", "json");
       const r = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${chave}` }, body: f });
       const d = await r.json().catch(() => ({}));
-      if (r.ok) { texto = String(d.text || "").trim(); erro = ""; break; }
+      if (r.ok) {
+        texto = String(d.text || "").trim(); erro = "";
+        const g = gastoAudio(modelo, d.usage, bytes);
+        const { error } = await srv.from("ari_uso").insert({ origem: "whatsapp", contato_id: contatoId, modelo, tokens_entrada: Number(d.usage?.input_tokens || 0), tokens_cache: 0, tokens_saida: Number(d.usage?.output_tokens || 0), custo_usd: g.custo.toFixed(5), segundos: g.segundos.toFixed(1) });
+        if (error) console.error("gasto do áudio", error.message);
+        break;
+      }
       erro = d?.error?.message || `HTTP ${r.status}`;
       if (r.status === 401 || r.status === 429) break; // chave inválida ou sem crédito: não adianta outro modelo
     }
@@ -179,7 +209,7 @@ async function receber(valor: any) {
     if (tipo === "audio" && extra?.media_id) {
       // transcreve antes de o Ari responder (em segundo plano, a Meta já recebe o ok)
       tarefas.push((async () => {
-        await transcrever(msg.id, extra.media_id);
+        await transcrever(msg.id, extra.media_id, ct.id);
         if (ari) await chamarAri(ct.id, msg.id);
         else {
           const { data: t } = await srv.from("ari_mensagens").select("texto").eq("id", msg.id).single();
