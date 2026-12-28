@@ -5,7 +5,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 
 const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
 const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "POST, OPTIONS" };
-const PADRAO: Record<string, boolean> = { quente: true, outros: false, resumo: true, equipe: false, link: true, venda: true,
+const PADRAO: Record<string, boolean> = { tarefa: true, quente: true, outros: false, resumo: true, equipe: false, link: true, venda: true,
   ari_lead: true, ari_quente: true, ari_resposta: true, ari_janela: true, ari_pergunta: true, silencio: true };
 const brl = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const primeiro = (n?: string | null) => (n || "").trim().split(/\s+/)[0] || "";
@@ -133,12 +133,17 @@ async function ari(tipo: string, d: any) {
   return enviar(alvo, { title: (tipo === "ari_resposta" && d.novo ? "Cliente novo no WhatsApp" : ARI_TIT[tipo]), body: String(d.texto || "").slice(0, 180), url: "/?aba=ari", tag: tipo + "-" + (d.contato || "") });
 }
 
+async function tarefa(d: any) {
+  return enviar((await admins()).filter((a) => quer(a, "tarefa")), { title: `Tarefa das ${d.hora || "hoje"}`, body: `${String(d.texto || "").slice(0, 150)}${d.nome ? " · " + primeiro(d.nome) : ""}`,
+    url: d.lead ? "/?lead=" + d.lead : "/?aba=hoje", tag: "tarefa-" + d.id });
+}
+
 async function resumo() {
   const { data: r } = await sb.rpc("contagem_retornos");
-  const hoje = r?.hoje || 0, atr = r?.atrasados || 0;
-  if (!hoje && !atr) return 0;
-  const partes = [hoje ? `${hoje} ${hoje === 1 ? "retorno" : "retornos"} para hoje` : "", atr ? `${atr} ${atr === 1 ? "atrasado" : "atrasados"}` : ""].filter(Boolean);
-  return enviar((await admins()).filter((a) => quer(a, "resumo")), { title: "Bom dia! Seus retornos de hoje", body: partes.join(" · ") + ".", url: "/?aba=retornos", tag: "resumo" });
+  const hoje = r?.hoje || 0, atr = r?.atrasados || 0, tar = r?.tarefas || 0;
+  if (!hoje && !atr && !tar) return 0;
+  const partes = [tar ? `${tar} ${tar === 1 ? "tarefa" : "tarefas"}` : "", hoje ? `${hoje} ${hoje === 1 ? "retorno" : "retornos"} para hoje` : "", atr ? `${atr} ${atr === 1 ? "retorno atrasado" : "retornos atrasados"}` : ""].filter(Boolean);
+  return enviar((await admins()).filter((a) => quer(a, "resumo")), { title: "Bom dia! Sua lista de hoje", body: partes.join(" · ") + ".", url: "/?aba=hoje", tag: "resumo" });
 }
 
 Deno.serve(async (req) => {
@@ -165,6 +170,7 @@ Deno.serve(async (req) => {
     else if (corpo.tipo === "dia_inicio") n = await dia(d.id, false);
     else if (corpo.tipo === "dia_fim") n = await dia(d.id, true);
     else if (corpo.tipo === "resumo") n = await resumo();
+    else if (corpo.tipo === "tarefa") n = await tarefa(d);
     else if (ARI_TIT[corpo.tipo]) n = await ari(corpo.tipo, d);
     return json({ ok: true, enviados: n });
   } catch (e: any) {

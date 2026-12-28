@@ -3,7 +3,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
-const TABELAS = ["crm", "entrevistas", "parceiros", "profiles", "ari_contatos", "ari_respostas", "config"];
+const TABELAS = ["crm", "entrevistas", "parceiros", "profiles", "ari_contatos", "ari_respostas", "config", "crm_tarefas", "crm_etapas"];
 const MANTER = 8;
 
 async function tudo(t: string) {
