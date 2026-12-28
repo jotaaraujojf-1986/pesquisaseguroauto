@@ -165,7 +165,11 @@ textarea{min-height:70px;resize:vertical}
 .list .item:first-child{border-top:0}
 .kanban{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;overflow-x:auto;padding-bottom:8px;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;align-items:stretch}
 .kanban .col{scroll-snap-align:start}
-@media (max-width:1400px){.kanban{grid-template-columns:repeat(6,230px)}}
+/* no computador as 6 etapas cabem na tela; se a janela for estreita, aparece a barra de rolagem */
+@media (max-width:1500px){.kanban{grid-template-columns:repeat(6,minmax(158px,1fr));gap:8px}.kanban .col{padding:8px}.kanban .col h3{font-size:11.5px;letter-spacing:.02em;line-height:1.25;min-height:2.5em;gap:6px}.kanban .kc{padding:9px}.kanban .kc b{font-size:14px}}
+@media (max-width:900px){.kanban{grid-template-columns:repeat(6,230px)}.kanban .col h3{min-height:0}}
+.kanban .kc>.row{flex-wrap:wrap;gap:4px 6px}.kanban .kc>.row>b{min-width:92px}
+@media (hover:hover) and (pointer:fine){.kanban .lst{scrollbar-width:thin;scrollbar-color:var(--muted) transparent}.kanban{scrollbar-width:auto;scrollbar-color:var(--muted) transparent}.kanban::-webkit-scrollbar{display:block;height:12px}}
 .kc .row .badge{font-size:10px;padding:2px 6px}
 .kc b{overflow-wrap:anywhere}
 .col .lst{position:relative;overflow-y:auto;overscroll-behavior:auto contain;-webkit-overflow-scrolling:touch;padding-right:2px}
